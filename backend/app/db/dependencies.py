@@ -44,9 +44,14 @@ def get_optional_author(
     if author is None:
         return None
 
-    expires_at = datetime.strptime(
-        author.session_expires_at, "%Y-%m-%dT%H:%M:%S.%fZ"
-    ).replace(tzinfo=UTC)
+    try:
+        expires_at = datetime.strptime(
+            author.session_expires_at, "%Y-%m-%dT%H:%M:%S.%fZ"
+        ).replace(tzinfo=UTC)
+    except ValueError:
+        # A malformed persisted timestamp must not turn an anonymous request
+        # into a 500; it is treated as an expired session.
+        return None
     if expires_at <= datetime.now(UTC):
         return None
     return author

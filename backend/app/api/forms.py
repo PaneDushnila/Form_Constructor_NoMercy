@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import verify_origin
+from app.api.dependencies import limit_author_create, verify_origin
 from app.db.dependencies import (
     SESSION_COOKIE,
     SESSION_TTL_DAYS,
@@ -37,7 +37,7 @@ router = APIRouter(prefix="/forms", tags=["Forms"])
     "",
     response_model=FormResponse,
     status_code=201,
-    dependencies=[Depends(verify_origin)],
+    dependencies=[Depends(verify_origin), Depends(limit_author_create)],
 )
 def create_form_endpoint(
     payload: FormCreateRequest,

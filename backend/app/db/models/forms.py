@@ -81,7 +81,8 @@ class Question(Base):
         ),
         CheckConstraint(
             "(type = 'rating' AND typeof(rating_min) = 'integer' "
-            "AND typeof(rating_max) = 'integer' AND rating_min <= rating_max) "
+            "AND typeof(rating_max) = 'integer' AND rating_min >= 0 "
+            "AND rating_min < rating_max AND rating_max <= 10) "
             "OR (type <> 'rating' AND rating_min IS NULL AND rating_max IS NULL)",
             name="ck_questions_rating_bounds",
         ),

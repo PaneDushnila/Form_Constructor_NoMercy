@@ -31,7 +31,11 @@ def get_summary(db: Session, form_id: str) -> dict[str, Any]:
         .where(Form.id == form_id)
         .options(selectinload(Form.questions).selectinload(Question.options))
     )
-    assert form is not None
+    if form is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "form_not_found", "message": "Форма не найдена"},
+        )
     total = (
         db.scalar(
             select(func.count())

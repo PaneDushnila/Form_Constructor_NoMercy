@@ -92,6 +92,65 @@ def _create_published_form(client: TestClient) -> tuple[str, str, dict[str, str]
     return form_id, published.json()["slug"], ids
 
 
+def test_duplicate_option_ids_across_questions_are_validation_errors(
+    api_client: TestClient,
+) -> None:
+    created = api_client.post(
+        "/api/v1/forms",
+        headers=ORIGIN,
+        json={"title": "Option ID validation"},
+    )
+    assert created.status_code == 201
+    form_id = created.json()["id"]
+    shared_option_id = str(uuid4())
+    response = api_client.put(
+        f"/api/v1/forms/{form_id}",
+        headers=ORIGIN,
+        json={
+            "revision": 1,
+            "title": "Option ID validation",
+            "questions": [
+                {
+                    "id": str(uuid4()),
+                    "type": "single_choice",
+                    "title": "First",
+                    "options": [
+                        {"id": shared_option_id, "label": "A"},
+                        {"id": str(uuid4()), "label": "B"},
+                    ],
+                },
+                {
+                    "id": str(uuid4()),
+                    "type": "single_choice",
+                    "title": "Second",
+                    "options": [
+                        {"id": shared_option_id, "label": "C"},
+                        {"id": str(uuid4()), "label": "D"},
+                    ],
+                },
+            ],
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_security_headers_and_body_limit(api_client: TestClient) -> None:
+    health = api_client.get("/healthz")
+    assert health.status_code == 200
+    assert health.headers["x-content-type-options"] == "nosniff"
+    assert health.headers["x-frame-options"] == "DENY"
+    assert "frame-ancestors 'none'" in health.headers["content-security-policy"]
+
+    too_large = api_client.post(
+        "/api/v1/forms",
+        headers=ORIGIN,
+        content=b"x" * (8 * 1024 * 1024 + 1),
+    )
+    assert too_large.status_code == 413
+    assert too_large.json()["error"]["code"] == "payload_too_large"
+
+
 def test_complete_form_submission_and_results(api_client: TestClient) -> None:
     client = api_client
     form_id, slug, ids = _create_published_form(client)

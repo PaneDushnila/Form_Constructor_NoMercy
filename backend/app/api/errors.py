@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
@@ -21,6 +22,47 @@ def _error_content(
 
 
 def register_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(OperationalError)
+    async def handle_database_unavailable(
+        _: Request, exc: OperationalError
+    ) -> JSONResponse:
+        original_message = str(exc.orig).lower()
+        if "locked" not in original_message and "busy" not in original_message:
+            return JSONResponse(
+                status_code=500,
+                content=_error_content(
+                    "internal_error", "Внутренняя ошибка сервера"
+                ),
+            )
+        return JSONResponse(
+            status_code=503,
+            content=_error_content(
+                "database_unavailable", "База данных временно занята"
+            ),
+            headers={"Retry-After": "1"},
+        )
+
+    @app.exception_handler(IntegrityError)
+    async def handle_integrity_error(
+        _: Request, __: IntegrityError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content=_error_content(
+                "database_conflict",
+                "Операция конфликтует с текущим состоянием данных",
+            ),
+        )
+
+    @app.exception_handler(SQLAlchemyError)
+    async def handle_database_error(
+        _: Request, __: SQLAlchemyError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=500,
+            content=_error_content("internal_error", "Внутренняя ошибка сервера"),
+        )
+
     @app.exception_handler(StarletteHTTPException)
     async def handle_http_error(
         _: Request, exc: StarletteHTTPException

@@ -146,6 +146,23 @@ def _check_entity_ids(
     option_ids = [
         str(option.id) for question in questions for option in question.options
     ]
+    if len(question_ids) != len(set(question_ids)):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "duplicate_question_id",
+                "message": "ID вопросов должны быть уникальны",
+            },
+        )
+    if len(option_ids) != len(set(option_ids)):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "duplicate_option_id",
+                "message": "ID вариантов должны быть уникальны во всей форме",
+            },
+        )
+
     existing_question_ids = (
         set(db.scalars(select(Question.id).where(Question.id.in_(question_ids))).all())
         if question_ids
@@ -261,12 +278,81 @@ def replace_form(
     return form_data(form)
 
 
+def _publication_problems(form: Form) -> list[dict[str, str]]:
+    problems: list[dict[str, str]] = []
+    if not form.title.strip():
+        problems.append({"path": "title", "code": "required"})
+    if not form.questions:
+        problems.append({"path": "questions", "code": "at_least_one_required"})
+    for question in form.questions:
+        prefix = f"questions.{question.position}"
+        if not question.title.strip():
+            problems.append({"path": f"{prefix}.title", "code": "required"})
+        if question.type in {"single_choice", "multiple_choice"}:
+            labels = [option.label.strip() for option in question.options]
+            if len(labels) < 2:
+                problems.append(
+                    {"path": f"{prefix}.options", "code": "at_least_two_required"}
+                )
+            if any(not label for label in labels):
+                problems.append({"path": f"{prefix}.options", "code": "blank_option"})
+            if len(labels) != len(set(labels)):
+                problems.append(
+                    {"path": f"{prefix}.options", "code": "duplicate_options"}
+                )
+        if question.type == "rating" and not (
+            question.rating_min is not None
+            and question.rating_max is not None
+            and 0 <= question.rating_min < question.rating_max <= 10
+        ):
+            problems.append({"path": f"{prefix}.rating_min", "code": "invalid_range"})
+    return problems
+
+
 def publish_form(
     db: Session,
     form_id: str,
     author_id: str,
     revision: int,
 ) -> dict[str, Any]:
+    form = db.scalar(
+        select(Form)
+        .where(Form.id == form_id, Form.owner_id == author_id)
+        .options(selectinload(Form.questions).selectinload(Question.options))
+    )
+    if form is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "form_not_found", "message": "Форма не найдена"},
+        )
+    if form.status == "published":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "form_already_published",
+                "message": "Форма уже опубликована",
+            },
+        )
+    if form.revision != revision:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "revision_conflict",
+                "message": "Форма была изменена в другом запросе",
+            },
+        )
+
+    problems = _publication_problems(form)
+    if problems:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "form_not_publishable",
+                "message": "Заполните обязательные поля формы",
+                "details": problems,
+            },
+        )
+
     slug = secrets.token_urlsafe(12)
     published_at = utc_now()
     result = db.execute(
@@ -306,53 +392,13 @@ def publish_form(
         )
         raise HTTPException(status_code=409, detail={"code": code, "message": message})
 
-    form = _form_with_questions(db, form_id)
-    assert form is not None
-    problems: list[dict[str, str]] = []
-    if not form.title.strip():
-        problems.append({"path": "title", "code": "required"})
-    if not form.questions:
-        problems.append({"path": "questions", "code": "at_least_one_required"})
-    for question in form.questions:
-        prefix = f"questions.{question.position}"
-        if not question.title.strip():
-            problems.append({"path": f"{prefix}.title", "code": "required"})
-        if question.type in {"single_choice", "multiple_choice"}:
-            labels = [option.label.strip() for option in question.options]
-            if len(labels) < 2:
-                problems.append(
-                    {"path": f"{prefix}.options", "code": "at_least_two_required"}
-                )
-            if any(not label for label in labels):
-                problems.append({"path": f"{prefix}.options", "code": "blank_option"})
-            if len(labels) != len(set(labels)):
-                problems.append(
-                    {"path": f"{prefix}.options", "code": "duplicate_options"}
-                )
-        if question.type == "rating" and not (
-            question.rating_min is not None
-            and question.rating_max is not None
-            and 0 <= question.rating_min < question.rating_max <= 10
-        ):
-            problems.append({"path": f"{prefix}.rating_min", "code": "invalid_range"})
-
-    if problems:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "form_not_publishable",
-                "message": "Заполните обязательные поля формы",
-                "details": problems,
-            },
-        )
-
     return {
         "id": form.id,
         "status": "published",
-        "revision": form.revision,
-        "slug": form.slug,
-        "public_path": f"{PUBLIC_PATH_PREFIX}{form.slug}",
-        "published_at": form.published_at,
+        "revision": revision + 1,
+        "slug": slug,
+        "public_path": f"{PUBLIC_PATH_PREFIX}{slug}",
+        "published_at": published_at,
     }
 
 

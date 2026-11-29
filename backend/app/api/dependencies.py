@@ -64,3 +64,4 @@ def _public_rate_limit(limit: int, operation: str) -> Callable[[Request], None]:
 
 limit_public_get = _public_rate_limit(120, "public_get")
 limit_public_post = _public_rate_limit(20, "public_post")
+limit_author_create = _public_rate_limit(30, "author_create")

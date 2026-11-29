@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Response
+from fastapi import APIRouter, Depends, Header, Path, Response
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import limit_public_get, limit_public_post
@@ -25,7 +25,10 @@ router = APIRouter(
     dependencies=[Depends(limit_public_get)],
 )
 def get_public_form_endpoint(
-    slug: str,
+    slug: Annotated[
+        str,
+        Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"),
+    ],
     db: Annotated[Session, Depends(get_db)],
 ):
     """Return a published form's public schema without author or result data."""
@@ -39,7 +42,10 @@ def get_public_form_endpoint(
     dependencies=[Depends(limit_public_post)],
 )
 def create_submission_endpoint(
-    slug: str,
+    slug: Annotated[
+        str,
+        Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"),
+    ],
     payload: SubmissionCreateRequest,
     response: Response,
     idempotency_key: Annotated[

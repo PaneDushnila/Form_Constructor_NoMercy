@@ -69,6 +69,18 @@ def test_form_rejects_missing_owner(db: Session, forms: tuple[Form, Form]) -> No
             {"type": "rating", "rating_min": 5, "rating_max": 1}, id="reversed-bounds"
         ),
         pytest.param(
+            {"type": "rating", "rating_min": -1, "rating_max": 5},
+            id="negative-minimum",
+        ),
+        pytest.param(
+            {"type": "rating", "rating_min": 1, "rating_max": 1},
+            id="equal-bounds",
+        ),
+        pytest.param(
+            {"type": "rating", "rating_min": 1, "rating_max": 11},
+            id="maximum-above-api-limit",
+        ),
+        pytest.param(
             {"type": "rating", "rating_min": 1.5, "rating_max": 5},
             id="fractional-bound",
         ),

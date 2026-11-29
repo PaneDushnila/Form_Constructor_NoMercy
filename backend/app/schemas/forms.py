@@ -62,9 +62,17 @@ class FormUpdateRequest(APIModel):
 
     @model_validator(mode="after")
     def validate_question_ids(self) -> FormUpdateRequest:
-        ids = [question.id for question in self.questions]
-        if len(ids) != len(set(ids)):
+        question_ids = [question.id for question in self.questions]
+        if len(question_ids) != len(set(question_ids)):
             raise ValueError("question ids must be unique")
+
+        option_ids = [
+            option.id
+            for question in self.questions
+            for option in question.options
+        ]
+        if len(option_ids) != len(set(option_ids)):
+            raise ValueError("option ids must be unique across the form")
         return self
 
 
