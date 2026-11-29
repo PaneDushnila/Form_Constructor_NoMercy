@@ -1,25 +1,32 @@
-
+import os
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import verify_origin
 from app.db.dependencies import (
+    SESSION_COOKIE,
+    SESSION_TTL_DAYS,
     get_current_author,
     get_db,
     get_optional_author,
 )
+from app.db.models.authors import Author
 from app.schemas.forms import (
     FormCreateRequest,
     FormListResponse,
     FormResponse,
     FormUpdateRequest,
+    PublishRequest,
+    PublishResponse,
 )
 from app.services.forms import (
     create_form,
     get_form,
     list_forms,
+    publish_form,
     replace_form,
 )
 
@@ -35,8 +42,8 @@ router = APIRouter(prefix="/forms", tags=["Forms"])
 def create_form_endpoint(
     payload: FormCreateRequest,
     response: Response,
-    db: Session = Depends(get_db),
-    author=Depends(get_optional_author),
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author | None, Depends(get_optional_author)],
 ):
     """
     Создать черновик формы.
@@ -44,8 +51,7 @@ def create_form_endpoint(
     Если у автора нет действующей сессии, сервис создаёт автора
     и новую сессию, возвращая сырой токен для установки cookie.
 
-    Ожидаемый результат create_form:
-        (form, session_token)
+    Результат create_form содержит сериализованную форму и session_token.
 
     session_token равен None, если действующая сессия уже была.
     """
@@ -57,16 +63,17 @@ def create_form_endpoint(
 
     if session_token is not None:
         response.set_cookie(
-            key="author_session",
+            key=SESSION_COOKIE,
             value=session_token,
             httponly=True,
-            secure=True,  # В настройках проекта должно отключаться для HTTP-разработки.
+            secure=os.getenv("COOKIE_SECURE", "").lower() in {"1", "true", "yes"}
+            or os.getenv("APP_ENV", "").lower() == "production",
             samesite="lax",
             path="/api/v1",
-            max_age=60 * 60 * 24 * 30,
+            max_age=60 * 60 * 24 * SESSION_TTL_DAYS,
         )
 
-    response.headers["Location"] = f"/api/v1/forms/{form.id}"
+    response.headers["Location"] = f"/api/v1/forms/{form['id']}"
 
     return form
 
@@ -76,32 +83,16 @@ def create_form_endpoint(
     response_model=FormListResponse,
 )
 def get_forms(
-    limit: int = 20,
-    offset: int = 0,
-    db: Session = Depends(get_db),
-    author=Depends(get_optional_author),
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author | None, Depends(get_optional_author)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ):
     """
     Получить список форм текущего автора.
 
     Без действующей сессии возвращается пустой список.
     """
-    if not 1 <= limit <= 100:
-        from fastapi import HTTPException
-
-        raise HTTPException(
-            status_code=422,
-            detail="limit должен быть от 1 до 100",
-        )
-
-    if offset < 0:
-        from fastapi import HTTPException
-
-        raise HTTPException(
-            status_code=422,
-            detail="offset не может быть отрицательным",
-        )
-
     if author is None:
         return FormListResponse(
             items=[],
@@ -124,8 +115,8 @@ def get_forms(
 )
 def get_form_by_id(
     form_id: UUID,
-    db: Session = Depends(get_db),
-    author=Depends(get_current_author),
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
 ):
     """
     Получить полную авторскую схему формы.
@@ -148,8 +139,8 @@ def get_form_by_id(
 def update_form(
     form_id: UUID,
     payload: FormUpdateRequest,
-    db: Session = Depends(get_db),
-    author=Depends(get_current_author),
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
 ):
     """
     Полностью заменить редактируемые поля черновика.
@@ -168,4 +159,24 @@ def update_form(
         form_id=str(form_id),
         author_id=author.id,
         payload=payload,
+    )
+
+
+@router.post(
+    "/{form_id}/publish",
+    response_model=PublishResponse,
+    dependencies=[Depends(verify_origin)],
+)
+def publish_form_endpoint(
+    form_id: UUID,
+    payload: PublishRequest,
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
+):
+    """Publish a complete draft using optimistic revision checking."""
+    return publish_form(
+        db=db,
+        form_id=str(form_id),
+        author_id=author.id,
+        revision=payload.revision,
     )
