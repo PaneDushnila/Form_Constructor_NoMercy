@@ -1,0 +1,11 @@
+export type QuestionType = 'text' | 'single_choice' | 'multiple_choice' | 'rating'
+export type FormStatus = 'draft' | 'published'
+export type Option = { id: string; label: string }
+export type Question = { id: string; type: QuestionType; title: string; required: boolean; position?: number; options: Option[]; rating_min: number | null; rating_max: number | null }
+export type Form = { id: string; title: string; description: string; status: FormStatus; revision: number; slug: string | null; public_path: string | null; created_at: string; updated_at: string; published_at: string | null; questions: Question[] }
+export type FormListItem = Omit<Form, 'description' | 'slug' | 'questions'> & { questions?: never }
+export type PublicForm = Pick<Form, 'id' | 'title' | 'description' | 'questions'>
+export type SummaryQuestion = { question_id: string; type: QuestionType; title: string; answered_count: number; skipped_count: number; options: { option_id: string; label: string; count: number }[] | null; average: number | null; distribution: { value: number; count: number }[] | null }
+export type Summary = { total_submissions: number; questions: SummaryQuestion[] }
+export type Submission = { id: string; submitted_at: string }
+export type SubmissionDetail = { id: string; submitted_at: string; answers: { question_id: string; question_title: string; question_type: string; text_value: string | null; rating_value: number | null; options: { id: string; label: string }[] }[] }

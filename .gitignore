@@ -17,3 +17,11 @@ venv/
 *.db
 *.db-shm
 *.db-wal
+
+# Frontend dependencies and build output
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+
+# Legacy nested working copy used by the previous local setup
+Form_Constructor_NoMercy-api/

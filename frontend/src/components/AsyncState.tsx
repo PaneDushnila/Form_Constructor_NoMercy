@@ -1,0 +1,2 @@
+export function Loading() { return <div className="state-card"><div className="spinner" />Загрузка данных…</div> }
+export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) { return <div className="state-card error-state"><strong>Что-то пошло не так</strong><span>{message}</span>{onRetry && <button className="button secondary" onClick={onRetry}>Повторить</button>}</div> }
