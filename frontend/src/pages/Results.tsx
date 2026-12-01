@@ -12,6 +12,34 @@ const typeLabels = {
   rating: 'Оценка',
 } as const
 
+const TEXT_PREVIEW_LENGTH = 180
+
+function TextAnswer({ value }: { value: string }) {
+  if (value.length <= TEXT_PREVIEW_LENGTH) {
+    return <p>{value}</p>
+  }
+  return (
+    <details className="answer-text-preview">
+      <summary><span>{value.slice(0, TEXT_PREVIEW_LENGTH)}…</span></summary>
+      <p>{value}</p>
+    </details>
+  )
+}
+
+function AnswerValue({
+  textValue,
+  ratingValue,
+  options,
+}: {
+  textValue: string | null
+  ratingValue: number | null
+  options: { label: string }[]
+}) {
+  if (textValue !== null) return <TextAnswer value={textValue} />
+  if (ratingValue !== null) return <p>{ratingValue}</p>
+  return <p>{options.length ? options.map(option => option.label).join(', ') : '—'}</p>
+}
+
 export default function Results() {
   const { formId, submissionId } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -113,19 +141,21 @@ export default function Results() {
       <main className="page detail-page">
         <Link className="back-link" to={`/forms/${formId}/results${versionQuery}`}>← Все ответы</Link>
         <div className="detail-header">
-          <p className="eyebrow">Ответ от {new Date(detail.submitted_at).toLocaleString('ru-RU')}</p>
-          <h1>Заполненная форма</h1>
+          <p className="eyebrow">
+            {detail.respondent_name || 'Анонимный ответ'} · {new Date(detail.submitted_at).toLocaleString('ru-RU')}
+          </p>
+          <h1>Ответ респондента</h1>
           {selectedVersionId && <p className="muted">Ответ сохранён в выбранной версии формы.</p>}
         </div>
         {detail.answers.map(answer => (
           <div className="answer-card" key={answer.question_id}>
             <span className="eyebrow">{typeLabels[answer.question_type as keyof typeof typeLabels]}</span>
             <h3>{answer.question_title}</h3>
-            <p>
-              {answer.text_value ??
-                answer.rating_value ??
-                (answer.options.length ? answer.options.map(option => option.label).join(', ') : '—')}
-            </p>
+            <AnswerValue
+              textValue={answer.text_value}
+              ratingValue={answer.rating_value}
+              options={answer.options}
+            />
           </div>
         ))}
       </main>
@@ -246,8 +276,15 @@ export default function Results() {
                   to={`/forms/${formId}/results/${submission.id}${versionQuery}`}
                   key={submission.id}
                 >
-                  <span>{submission.id.slice(0, 8)}…</span>
-                  <time>{new Date(submission.submitted_at).toLocaleString('ru-RU')}</time>
+                  <span className="submission-person">
+                    <strong className={!submission.respondent_name ? 'anonymous-response' : undefined}>
+                      {submission.respondent_name || 'Анонимный ответ'}
+                    </strong>
+                    <small>{new Date(submission.submitted_at).toLocaleString('ru-RU')}</small>
+                    {submission.text_preview && (
+                      <span className="submission-preview">{submission.text_preview}</span>
+                    )}
+                  </span>
                   <b>→</b>
                 </Link>
               ))

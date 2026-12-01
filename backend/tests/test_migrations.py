@@ -10,6 +10,7 @@ def test_upgrade_creates_schema(db_engine: Engine, migration_config: Config) -> 
     assert set(schema.get_table_names()) == {
         "alembic_version",
         "authors",
+        "author_sessions",
         "forms",
         "form_versions",
         "questions",
@@ -26,6 +27,12 @@ def test_upgrade_creates_schema(db_engine: Engine, migration_config: Config) -> 
     command.check(migration_config)
 
     indexes = {
+        "uq_authors_username": [("username", 0)],
+        "ix_author_sessions_author_created": [
+            ("author_id", 0),
+            ("created_at", 0),
+        ],
+        "ix_author_sessions_expires": [("expires_at", 0)],
         "ix_forms_owner_updated_at_id": [("owner_id", 0), ("updated_at", 1), ("id", 1)],
         "ix_submissions_form_submitted_at_id": [
             ("form_id", 0),

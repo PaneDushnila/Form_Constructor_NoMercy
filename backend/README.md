@@ -64,6 +64,30 @@ cd backend && alembic check
 
 Транзакцией HTTP-запроса владеет `app.db.dependencies.get_db`: успешный endpoint коммитится, исключение откатывается. Публичная отправка анкеты дополнительно использует `BEGIN IMMEDIATE` для сериализации idempotency-ключа в SQLite.
 
+## Авторизация и профиль
+
+Сервис поддерживает два режима:
+
+- anonymous browser mode — форма создаётся без регистрации и привязывается к HttpOnly cookie этого браузера;
+- username account — регистрация, вход, logout, профиль и отзыв серверных сессий.
+
+Регистрация из браузера с anonymous cookie преобразует текущего anonymous-владельца в аккаунт, поэтому формы не теряются. Account-сессии хранятся в `author_sessions`, cookie содержит только случайный токен, а в БД — его SHA-256-хеш.
+
+Основные маршруты:
+
+- `POST /api/v1/auth/register` и `POST /api/v1/auth/login`;
+- `POST /api/v1/auth/logout`;
+- `GET /api/v1/auth/me`;
+- `PATCH /api/v1/auth/profile`;
+- `POST /api/v1/auth/password`;
+- `GET /api/v1/auth/sessions`;
+- `DELETE /api/v1/auth/sessions/{session_id}`;
+- `POST /api/v1/auth/sessions/revoke-all`.
+
+Пароли хешируются PBKDF2-HMAC-SHA256 с индивидуальной солью. Смена пароля отзывает все остальные сессии, а logout и явный отзыв записывают `revoked_at` на сервере.
+
+Подробный контракт и правила ошибок описаны в [`API.md`](API.md), физическая схема — в [`DATABASE.md`](DATABASE.md).
+
 ## Жизненный цикл форм
 
 Опубликованные версии неизменяемы. Для редактирования опубликованной формы создаётся draft следующей версии (`POST /forms/{id}/versions/draft`), затем она сохраняется и публикуется отдельным version-aware маршрутом. Ответы хранят `form_version_id`, поэтому старые результаты не меняются и доступны через `/forms/{id}/versions/{version_id}/...`.

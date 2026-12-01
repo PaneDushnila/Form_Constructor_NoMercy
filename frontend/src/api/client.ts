@@ -1,5 +1,7 @@
 import type {
   AnswerInput,
+  AuthProfile,
+  AuthSessionListResponse,
   ApiErrorDetail,
   Form,
   FormListResponse,
@@ -125,6 +127,46 @@ function updatePayload(form: Form, questions: Question[]): FormUpdateRequest {
 }
 
 export const api = {
+  me: (signal?: AbortSignal) => request<AuthProfile>('/auth/me', { signal }),
+
+  register: (username: string, password: string, displayName = '') =>
+    request<AuthProfile>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ username, password, display_name: displayName }),
+    }),
+
+  login: (username: string, password: string) =>
+    request<AuthProfile>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+
+  logout: () => request<void>('/auth/logout', { method: 'POST' }),
+
+  updateProfile: (username: string, displayName: string) =>
+    request<AuthProfile>('/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify({ username, display_name: displayName }),
+    }),
+
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<AuthProfile>('/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+      }),
+    }),
+
+  sessions: (signal?: AbortSignal) =>
+    request<AuthSessionListResponse>('/auth/sessions', { signal }),
+
+  revokeSession: (sessionId: string) =>
+    request<void>(`/auth/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }),
+
+  revokeAllSessions: () =>
+    request<void>('/auth/sessions/revoke-all', { method: 'POST' }),
+
   listForms: ({
     limit = 20,
     offset = 0,
@@ -217,14 +259,22 @@ export const api = {
   getPublicForm: (slug: string, signal?: AbortSignal) =>
     request<PublicForm>(`/public/forms/${encodeURIComponent(slug)}`, { signal }, 'omit'),
 
-  submit: (slug: string, answers: AnswerInput[], idempotencyKey: string) =>
+  submit: (
+    slug: string,
+    answers: AnswerInput[],
+    idempotencyKey: string,
+    respondentName?: string,
+  ) =>
     request<{ id: string; submitted_at: string }>(
       `/public/forms/${encodeURIComponent(slug)}/submissions`,
       {
         method: 'POST',
         credentials: 'omit',
         headers: { 'Idempotency-Key': idempotencyKey },
-        body: JSON.stringify({ answers }),
+        body: JSON.stringify({
+          respondent_name: respondentName?.trim() || undefined,
+          answers,
+        }),
       },
       'omit',
     ),

@@ -17,6 +17,7 @@ export default function PublicFormPage() {
   const { slug } = useParams()
   const [form, setForm] = useState<PublicForm | null>(null)
   const [answers, setAnswers] = useState<Record<string, AnswerValue>>({})
+  const [respondentName, setRespondentName] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [submitted, setSubmitted] = useState(false)
@@ -29,6 +30,7 @@ export default function PublicFormPage() {
     const controller = new AbortController()
     setForm(null)
     setAnswers({})
+    setRespondentName('')
     setError('')
     setSubmitted(false)
     setClosed(false)
@@ -41,6 +43,17 @@ export default function PublicFormPage() {
       setLoading(false)
       return () => controller.abort()
     }
+
+    api
+      .me(controller.signal)
+      .then(profile => {
+        if (controller.signal.aborted || !profile.authenticated) return
+        const suggestedName = profile.display_name || profile.username || ''
+        if (suggestedName) setRespondentName(current => current || suggestedName)
+      })
+      .catch(() => {
+        // Public form remains usable when the optional author session is unavailable.
+      })
 
     api
       .getPublicForm(slug, controller.signal)
@@ -59,11 +72,19 @@ export default function PublicFormPage() {
     return () => controller.abort()
   }, [slug, reloadToken])
 
+  function resetSubmissionKey() {
+    setIdempotencyKey(null)
+    setError('')
+  }
+
   function updateAnswer(questionId: string, value: AnswerValue) {
     setAnswers(current => ({ ...current, [questionId]: value }))
-    setError('')
-    // A changed body must never be retried under a key reserved for an older body.
-    setIdempotencyKey(null)
+    resetSubmissionKey()
+  }
+
+  function updateRespondentName(value: string) {
+    setRespondentName(value)
+    resetSubmissionKey()
   }
 
   async function submit(event: FormEvent) {
@@ -101,7 +122,7 @@ export default function PublicFormPage() {
     setIdempotencyKey(requestKey)
     setSending(true)
     try {
-      await api.submit(slug, payload, requestKey)
+      await api.submit(slug, payload, requestKey, respondentName)
       setSubmitted(true)
       setIdempotencyKey(null)
     } catch (errorValue) {
@@ -143,6 +164,17 @@ export default function PublicFormPage() {
           <span className="public-badge">FORM</span>
           <h1>{form.title}</h1>
           {form.description && <p>{form.description}</p>}
+          <label className="respondent-name-field">
+            <span>Ваше имя <small>(необязательно)</small></span>
+            <input
+              autoComplete="name"
+              value={respondentName}
+              maxLength={120}
+              placeholder="Как к вам обращаться"
+              disabled={sending || closed}
+              onChange={event => updateRespondentName(event.target.value)}
+            />
+          </label>
         </div>
         {error && <div className="inline-error" role="alert">{error}</div>}
         {closed && <div className="closed-notice" role="status">Сбор ответов по этой форме закрыт.</div>}
@@ -164,7 +196,7 @@ export default function PublicFormPage() {
         <button className="button primary submit-button" type="submit" disabled={sending || closed}>
           {closed ? 'Сбор закрыт' : sending ? 'Отправка…' : idempotencyKey ? 'Повторить отправку' : 'Отправить ответы'}
         </button>
-        <p className="form-footnote">Ваш ответ будет сохранён анонимно</p>
+        <p className="form-footnote">Если имя не указано, ответ будет показан автору как анонимный</p>
       </form>
     </main>
   )

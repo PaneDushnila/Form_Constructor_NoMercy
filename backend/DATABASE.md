@@ -33,6 +33,7 @@ PRAGMA busy_timeout = 5000;
 
 ```mermaid
 erDiagram
+    AUTHORS ||--o{ AUTHOR_SESSIONS : authenticates
     AUTHORS ||--o{ FORMS : owns
     FORMS ||--o{ FORM_VERSIONS : snapshots
     FORM_VERSIONS ||--o{ QUESTIONS : contains
@@ -55,16 +56,38 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 
 Модель: [`app/db/models/authors.py`](app/db/models/authors.py).
 
+`authors` остаётся владельцем форм для обоих режимов. Anonymous-режим использует legacy-поля `session_token_hash` и `session_expires_at`; account-режим использует `author_sessions`.
+
 | Колонка | Тип | NULL | Ограничения и смысл |
 | --- | --- | --- | --- |
 | `id` | `VARCHAR(36)` | нет | PK, UUID автора. |
-| `session_token_hash` | `VARCHAR(64)` | нет | UQ, SHA-256 cookie-токена; raw-токен не хранится. |
-| `session_expires_at` | `VARCHAR(27)` | нет | Срок анонимной сессии в UTC. |
-| `created_at` | `VARCHAR(27)` | нет | Время создания. |
+| `session_token_hash` | `VARCHAR(64)` | нет | UQ, legacy SHA-256 anonymous cookie-токена; raw-токен не хранится. Для account создаётся неиспользуемое уникальное значение. |
+| `session_expires_at` | `VARCHAR(27)` | нет | Срок legacy anonymous-сессии в UTC. |
+| `session_revoked_at` | `VARCHAR(27)` | да | Серверный отзыв anonymous-сессии. |
+| `username` | `VARCHAR(32)` | да | Уникальный normalized username; `NULL` у anonymous author. |
+| `password_hash` | `TEXT` | да | PBKDF2-HMAC-SHA256 hash с солью; `NULL` у anonymous author. |
+| `display_name` | `VARCHAR(80)` | да | Отображаемое имя account. |
+| `created_at` | `VARCHAR(27)` | нет | Время создания владельца. |
 
-Удаление автора не является API-операцией и ограничено зависимыми формами через `RESTRICT`.
+Регистрация из anonymous-браузера заполняет account-поля в той же строке `authors`, поэтому `forms.owner_id` и вся история сохраняются. Удаление автора не является API-операцией и ограничено зависимыми формами через `RESTRICT`.
 
-### 3.2. `forms`
+### 3.2. `author_sessions`
+
+Модель: [`app/db/models/authors.py`](app/db/models/authors.py). Это серверные account-сессии, позволяющие отзывать доступ отдельно для каждого браузера.
+
+| Колонка | Тип | NULL | Ограничения и смысл |
+| --- | --- | --- | --- |
+| `id` | `VARCHAR(36)` | нет | PK сессии, передаётся UI только как идентификатор отзыва. |
+| `author_id` | `VARCHAR(36)` | нет | FK → `authors.id`, `CASCADE`. |
+| `token_hash` | `VARCHAR(64)` | нет | UQ, SHA-256 случайного cookie-токена. |
+| `created_at` | `VARCHAR(27)` | нет | Время выдачи сессии. |
+| `expires_at` | `VARCHAR(27)` | нет | Срок действия. |
+| `revoked_at` | `VARCHAR(27)` | да | Время отзыва; активной считается только `NULL`. |
+| `user_agent` | `VARCHAR(255)` | да | Некритическая подпись устройства для управления сессиями. |
+
+Токен никогда не возвращается в JSON и не хранится в открытом виде. `GET /auth/sessions` выдаёт только безопасные метаданные. Logout, изменение пароля и явный отзыв выставляют `revoked_at`.
+
+### 3.3. `forms`
 
 Модель: [`app/db/models/forms.py`](app/db/models/forms.py).
 
@@ -90,7 +113,7 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 
 База не проверяет полноту содержимого формы: наличие вопросов, непустые заголовки и варианты остаются бизнес-правилами сервиса.
 
-### 3.3. `form_versions`
+### 3.4. `form_versions`
 
 Каждая публикация получает строку в `form_versions`. Версия со `state=published` не редактируется; до публикации следующей версии существует не более одного рабочего draft, содержащего копию вопросов и вариантов.
 
@@ -103,7 +126,7 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 | `title`, `description` | `TEXT` | нет | Неизменяемый snapshot метаданных версии. |
 | `created_at`, `published_at` | `VARCHAR(27)` | `published_at` да | Времена создания и публикации. |
 
-### 3.4. `questions`
+### 3.5. `questions`
 
 Модель: [`app/db/models/forms.py`](app/db/models/forms.py).
 
@@ -121,7 +144,7 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 
 Для `rating` одновременно выполняется `0 <= rating_min < rating_max <= 10`. Для остальных типов обе границы должны быть `NULL`. Это ограничение усилено миграцией [`0002_strengthen_rating_bounds.py`](migrations/versions/0002_strengthen_rating_bounds.py); оно теперь совпадает с Pydantic/API-контрактом.
 
-### 3.5. `question_options`
+### 3.6. `question_options`
 
 Модель: [`app/db/models/forms.py`](app/db/models/forms.py).
 
@@ -134,7 +157,7 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 
 Варианты черновика удаляются вместе с вопросом на уровне БД. ORM дополнительно использует `delete-orphan`.
 
-### 3.6. `submissions`
+### 3.7. `submissions`
 
 Модель: [`app/db/models/responses.py`](app/db/models/responses.py).
 
@@ -144,10 +167,11 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 | `form_id` | `VARCHAR(36)` | нет | FK → `forms.id`, `RESTRICT`. |
 | `form_version_id` | `VARCHAR(36)` | да | FK → `form_versions.id`, `RESTRICT`; версия, по которой отвечал респондент. |
 | `submitted_at` | `VARCHAR(27)` | нет | UTC-время отправки. |
+| `respondent_name` | `VARCHAR(120)` | да | Необязательное имя, указанное респондентом; пустое значение нормализуется в `NULL`. |
 
-Анкета создаётся только публичным сервисом для открытой опубликованной версии формы. Историческая версия и её вопросы не меняются при следующей публикации; физическое удаление формы выполняется только авторским `DELETE` и удаляет весь граф результатов.
+Анкета создаётся только публичным сервисом для открытой опубликованной версии формы. Историческая версия и её вопросы не меняются при следующей публикации; физическое удаление формы выполняется только авторским `DELETE` и удаляет весь граф результатов. `respondent_name` не является авторизацией: это добровольная подпись ответа, а при отсутствии имени UI показывает «Анонимный ответ».
 
-### 3.7. `answers`
+### 3.8. `answers`
 
 Модель: [`app/db/models/responses.py`](app/db/models/responses.py).
 
@@ -165,7 +189,7 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 
 `UQ(submission_id, question_id)` допускает не более одного ответа на вопрос в одной анкете.
 
-### 3.8. `answer_options`
+### 3.9. `answer_options`
 
 Модель: [`app/db/models/responses.py`](app/db/models/responses.py).
 
@@ -177,7 +201,7 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 
 Составные FK не позволяют выбрать вариант другого вопроса или формы. `RESTRICT` защищает уже сохранённую историю при попытке удалить вариант.
 
-### 3.9. `submission_idempotency`
+### 3.10. `submission_idempotency`
 
 Модель: [`app/db/models/responses.py`](app/db/models/responses.py).
 
@@ -207,7 +231,7 @@ SQLite требует, чтобы составной FK ссылался на PK
 
 - существование автора, формы, вопроса, варианта и анкеты;
 - уникальность PK, позиций, slug и idempotency-ключей;
-- допустимые локальные значения `status`, `type`, `required`, `revision`, позиций и рейтинговых границ;
+- допустимые локальные значения `status`, `collection_status`, `type`, `required`, `revision`, позиций и рейтинговых границ;
 - согласованность `draft/published`;
 - несовместимость `text_value` и `rating_value`;
 - принадлежность ответа форме/вопросу и варианта вопросу;
@@ -224,6 +248,7 @@ SQLite требует, чтобы составной FK ссылался на PK
 - ровно один вариант у `single_choice`;
 - диапазон конкретного ответа;
 - публикация только опубликованной формы для результатов;
+- username/password account, срок и отзыв серверных сессий;
 - hash и повторное использование `Idempotency-Key`.
 
 Эти правила требуют чтения нескольких строк или текущего состояния и не должны подменяться одиночными SQL `CHECK`.
@@ -232,6 +257,9 @@ SQLite требует, чтобы составной FK ссылался на PK
 
 | Индекс | Колонки | Назначение |
 | --- | --- | --- |
+| `uq_authors_username` | `username` UNIQUE | Быстрая проверка занятости username; `NULL` anonymous authors не конфликтуют. |
+| `ix_author_sessions_author_created` | `author_id, created_at` | Список сессий конкретного аккаунта. |
+| `ix_author_sessions_expires` | `expires_at` | Будущая очистка истёкших сессий. |
 | `ix_forms_owner_updated_at_id` | `owner_id, updated_at DESC, id DESC` | Список форм владельца в API-порядке. |
 | `ix_submissions_form_submitted_at_id` | `form_id, submitted_at DESC, id DESC` | Список анкет формы. |
 | `ix_answers_question_id` | `question_id` | Агрегация ответов по вопросу. |
@@ -241,6 +269,16 @@ SQLite требует, чтобы составной FK ссылался на PK
 Уникальные ограничения автоматически создают нужные SQLite-индексы для PK/UQ. Дополнительные индексы не должны добавляться без измерения запросов.
 
 ## 6. Транзакционные сценарии
+
+### Регистрация и вход
+
+1. Нормализуется username и проверяется уникальность.
+2. Пароль превращается в PBKDF2 hash с новой случайной солью; plaintext в БД не попадает.
+3. При регистрации с anonymous author заполняются account-поля существующего владельца и отзывается legacy anonymous-сессия.
+4. Создаётся `author_sessions` с новым случайным token hash.
+5. HTTP dependency коммитит изменение автора и сессию атомарно.
+
+Login выполняет то же создание `author_sessions` только после успешной проверки password hash. Logout и отзыв обновляют `revoked_at`; уже отозванный токен не может пройти `get_optional_auth_context`.
 
 ### Сохранение черновика
 
@@ -277,6 +315,8 @@ SQLite требует, чтобы составной FK ссылался на PK
 1. `0001_initial_schema` — все таблицы, FK, CHECK, UQ и индексы.
 2. `0002_strengthen_rating_bounds` — пересборка SQLite-таблицы `questions` и замена проверки рейтинга на `0 <= min < max <= 10`.
 3. `0003_form_lifecycle_and_versions` — состояние сбора, архивирование, `form_versions`, привязка вопросов и ответов к версии, backfill существующих форм в v1 и индексы version-aware запросов.
+4. `0004_author_accounts_and_sessions` — optional account-поля у `authors`, отзыв anonymous-сессий и таблица `author_sessions` с FK, UQ и индексами.
+5. `0005_submission_respondent_name` — необязательное имя респондента в `submissions`.
 
 Ограничения SQLite часто требуют `batch_alter_table(..., recreate="always")`; миграцию нужно проверять на копии данных. Не изменяйте уже применённый файл миграции — создавайте новую ревизию.
 
@@ -313,6 +353,8 @@ DATABASE_URL=sqlite:///./local.db alembic upgrade head
 ```
 
 **`database is locked`** — проверьте долгие транзакции, локальный диск и использование `create_db_engine`. Короткие конфликты покрывает `busy_timeout`; длительные превращаются в API `503`.
+
+**`table _alembic_tmp_submissions already exists` или `FOREIGN KEY constraint failed` на `DROP TABLE submissions`** — предыдущая SQLite batch-миграция была прервана и/или таблица `submissions` пересоздаётся при включённых ссылках `answers`/`submission_idempotency`. Миграция `0005_submission_respondent_name` автоматически удаляет stale-копию, временно отключает FK на время пересборки и включает их обратно после неё; исходная `submissions` и связанные ответы сохраняются.
 
 **Внешний ключ не срабатывает** — соединение, вероятно, создано не через `create_db_engine`, поэтому отсутствует `PRAGMA foreign_keys=ON`.
 

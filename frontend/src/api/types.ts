@@ -107,6 +107,8 @@ export type Summary = {
 export type Submission = {
   id: string
   submitted_at: string
+  respondent_name: string | null
+  text_preview: string | null
 }
 
 export type SubmissionListResponse = {
@@ -128,6 +130,7 @@ export type SubmissionDetailAnswer = {
 export type SubmissionDetail = {
   id: string
   submitted_at: string
+  respondent_name: string | null
   answers: SubmissionDetailAnswer[]
 }
 
@@ -156,6 +159,28 @@ export type FormVersion = {
 
 export type FormVersionListResponse = {
   items: FormVersion[]
+}
+
+export type AuthProfile = {
+  author_id: string | null
+  authenticated: boolean
+  mode: 'anonymous' | 'account'
+  username: string | null
+  display_name: string | null
+  created_at: string | null
+  active_sessions: number
+}
+
+export type AuthSession = {
+  id: string
+  created_at: string
+  expires_at: string
+  user_agent: string | null
+  current: boolean
+}
+
+export type AuthSessionListResponse = {
+  items: AuthSession[]
 }
 
 export type ApiErrorDetail = {

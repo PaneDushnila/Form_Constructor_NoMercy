@@ -35,17 +35,86 @@ uvicorn app.main:app --reload --no-access-log
 
 В production задавайте `APP_ORIGINS` явно, используйте HTTPS и запускайте миграции до старта приложения. HSTS включается приложением только для HTTPS и при `APP_ENV=production`; TLS обычно завершается на reverse proxy.
 
-## 2. Доступ автора без регистрации
+## 2. Доступ автора: anonymous и username account
 
-Автор идентифицируется случайным непрозрачным cookie `author_session`:
+### Anonymous browser mode
 
-1. первый успешный `POST /api/v1/forms` без действующей cookie создаёт `authors` и форму;
-2. raw-токен возвращается только через `HttpOnly; SameSite=Lax; Path=/api/v1` cookie;
-3. в БД хранится SHA-256-хеш токена, а не сам токен;
-4. при `APP_ENV=production` или `COOKIE_SECURE=1` добавляется `Secure`;
-5. после истечения срока cookie считается недействительной, доступ к старым формам теряется.
+Автор может работать без регистрации. Первый успешный `POST /api/v1/forms` без действующей cookie создаёт anonymous `authors` и выдаёт случайный `author_session`:
 
-Изменяющие запросы автора (`POST /forms`, `PUT /forms/{id}`, публикация) обязаны иметь `Origin` из `APP_ORIGINS`. Это защита от CSRF для текущей same-site модели, а не полноценная аутентификация. Публичные маршруты не требуют авторской cookie.
+1. raw-токен передаётся только через `HttpOnly; SameSite=Lax; Path=/api/v1` cookie;
+2. в БД хранится SHA-256-хеш токена;
+3. при `APP_ENV=production` или `COOKIE_SECURE=1` добавляется `Secure`;
+4. срок действия задаётся `SESSION_TTL_DAYS`;
+5. logout отзывается на сервере через `session_revoked_at`, а не только удаляет cookie.
+
+Потеря anonymous cookie означает потерю доступа к формам этого браузера. Это намеренное ограничение anonymous-режима; зарегистрированный аккаунт нужен для восстановления доступа между браузерами.
+
+### Username account endpoints
+
+Все пути ниже имеют общий префикс `/api/v1`.
+
+#### `POST /auth/register`
+
+Тело:
+
+```json
+{
+  "username": "ivan.petrov",
+  "password": "минимум 8 символов",
+  "display_name": "Иван Петров"
+}
+```
+
+`username` нормализуется в lowercase и допускает 3–32 символа: латинские буквы, цифры, `_`, `-`, `.`. `display_name` необязателен. Пароль не возвращается и не хранится в открытом виде.
+
+Если в браузере уже есть anonymous-сессия, её `Author` преобразуется в account: формы сохраняются, старый anonymous-токен отзывается, создаётся account-сессия. Поэтому регистрация не обнуляет текущий кабинет.
+
+Ошибки: `409 username_taken`, `409 already_authenticated`, `422 validation_error`.
+
+#### `POST /auth/login`
+
+```json
+{
+  "username": "IVAN.PETROV",
+  "password": "минимум 8 символов"
+}
+```
+
+Username сравнивается без учёта регистра. При успехе сервер создаёт новую запись `author_sessions` и устанавливает `author_session` cookie. Ошибка логина намеренно не различает неизвестный username и неверный пароль: `401 invalid_credentials`.
+
+#### `POST /auth/logout`
+
+Отзывает текущую account-сессию или anonymous-сессию и очищает cookie. Операция идемпотентна: отсутствие сессии также даёт `204`.
+
+#### `GET /auth/me`
+
+Возвращает текущий режим:
+
+```json
+{
+  "author_id": "uuid-or-null",
+  "authenticated": true,
+  "mode": "account",
+  "username": "ivan.petrov",
+  "display_name": "Иван Петров",
+  "created_at": "2026-12-02T00:00:00.000000Z",
+  "active_sessions": 2
+}
+```
+
+Без сессии возвращается `200` с `authenticated: false`, `mode: "anonymous"` и пустыми полями профиля. Это позволяет UI оставить ссылку «Продолжить анонимно».
+
+#### Управление профилем и сессиями
+
+- `PATCH /auth/profile` — тело `{username?, display_name?}`; меняет профиль account. Username должен оставаться уникальным.
+- `POST /auth/password` — тело `{current_password, new_password}`; текущий пароль проверяется, после смены отзываются все остальные сессии.
+- `GET /auth/sessions` — список активных сессий без токенов. Возвращаются ID, user-agent, даты создания/истечения и признак `current`.
+- `DELETE /auth/sessions/{session_id}` — отзыв одной сессии. Если отозвана текущая, cookie очищается.
+- `POST /auth/sessions/revoke-all` — отзыв всех сессий, включая текущую, затем cookie очищается.
+
+Все изменяющие auth-маршруты требуют разрешённый `Origin`. Токены сессий случайные, в БД хранятся только их SHA-256-хеши. Сессии проверяются на `expires_at` и `revoked_at` при каждом запросе.
+
+Изменяющие запросы форм (`POST /forms`, `PUT /forms/{id}`, публикация и lifecycle-операции) также обязаны иметь `Origin` из `APP_ORIGINS`. Публичные маршруты не требуют авторской cookie.
 
 Поведение без сессии:
 
@@ -55,6 +124,20 @@ uvicorn app.main:app --reload --no-access-log
 - результаты всегда дополнительно ограничиваются владельцем формы.
 
 ## 3. Маршруты
+
+### 3.0. Аутентификация и профиль автора
+
+| Метод и путь | Успешный ответ | Назначение |
+| --- | --- | --- |
+| `POST /auth/register` | `201`, `AuthProfileResponse` | Создать account или преобразовать текущего anonymous-владельца. |
+| `POST /auth/login` | `200`, `AuthProfileResponse` | Войти и создать account-сессию. |
+| `POST /auth/logout` | `204` | Отозвать текущую сессию и очистить cookie. |
+| `GET /auth/me` | `200`, `AuthProfileResponse` | Текущий режим: anonymous или account. |
+| `PATCH /auth/profile` | `200`, `AuthProfileResponse` | Изменить username/display name. |
+| `POST /auth/password` | `200`, `AuthProfileResponse` | Сменить пароль и отозвать остальные сессии. |
+| `GET /auth/sessions` | `200`, `AuthSessionListResponse` | Список активных сессий. |
+| `DELETE /auth/sessions/{session_id}` | `204` | Отозвать одну сессию. |
+| `POST /auth/sessions/revoke-all` | `204` | Отозвать все сессии. |
 
 ### 3.1. Формы автора
 
@@ -129,6 +212,7 @@ uvicorn app.main:app --reload --no-access-log
 
 ```json
 {
+  "respondent_name": "Алексей",
   "answers": [
     {
       "question_id": "888ca6ad-bef3-46bc-9d5b-beb8fb2b1132",
@@ -137,6 +221,8 @@ uvicorn app.main:app --reload --no-access-log
   ]
 }
 ```
+
+`respondent_name` необязателен, ограничен 120 символами и обрезается по краям. Если поле не передано или состоит только из пробелов, ответ сохраняется как anonymous и в кабинете отображается как «Анонимный ответ». Имя не используется для авторизации и не связывается с account автора формы.
 
 У каждого ответа ровно один источник значения:
 
@@ -151,11 +237,11 @@ uvicorn app.main:app --reload --no-access-log
 | Метод и путь | Успешный ответ | Назначение |
 | --- | --- | --- |
 | `GET /forms/{form_id}/results/summary` | `200`, `FormSummaryResponse` | Сводка опубликованной формы. |
-| `GET /forms/{form_id}/submissions?limit=20&offset=0` | `200`, `SubmissionListResponse` | Список ID и времени анкет. |
-| `GET /forms/{form_id}/submissions/{submission_id}` | `200`, `SubmissionDetailResponse` | Детализация ответа текущего результата. |
+| `GET /forms/{form_id}/submissions?limit=20&offset=0` | `200`, `SubmissionListResponse` | Список имён респондентов (или anonymous fallback), времени и превью первого текстового ответа. |
+| `GET /forms/{form_id}/submissions/{submission_id}` | `200`, `SubmissionDetailResponse` | Детализация ответа текущего результата, включая `respondent_name`. |
 | `GET /forms/{form_id}/versions/{version_id}/results/summary` | `200`, `FormSummaryResponse` | Сводка конкретной опубликованной версии. |
-| `GET /forms/{form_id}/versions/{version_id}/submissions` | `200`, `SubmissionListResponse` | Список ответов конкретной версии. |
-| `GET /forms/{form_id}/versions/{version_id}/submissions/{submission_id}` | `200`, `SubmissionDetailResponse` | Детализация с вопросами и вариантами выбранной версии. |
+| `GET /forms/{form_id}/versions/{version_id}/submissions` | `200`, `SubmissionListResponse` | Список имён, времени и превью первого текстового ответа конкретной версии. |
+| `GET /forms/{form_id}/versions/{version_id}/submissions/{submission_id}` | `200`, `SubmissionDetailResponse` | Детализация с именем респондента, вопросами и вариантами выбранной версии. |
 
 Результаты доступны только владельцу опубликованной формы. Общее число — количество строк `submissions`, а не `answers`. Для choice возвращаются все варианты, включая нулевые; для rating — полный диапазон и `average: null`, если оценок нет. Тексты не участвуют в агрегировании и выдаются только в детализации анкеты.
 

@@ -40,6 +40,7 @@ class Submission(Base):
     submitted_at: Mapped[str] = mapped_column(
         String(27), nullable=False, default=utc_now
     )
+    respondent_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
     form: Mapped[Form] = relationship(back_populates="submissions")
     form_version: Mapped[FormVersion | None] = relationship()

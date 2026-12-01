@@ -161,6 +161,7 @@ def test_complete_form_submission_and_results(api_client: TestClient) -> None:
     assert set(public_form.json()) == {"id", "title", "description", "questions"}
 
     answers = {
+        "respondent_name": "Алексей",
         "answers": [
             {"question_id": ids["text"], "text_value": "Very useful"},
             {"question_id": ids["single"], "option_ids": [ids["single_yes"]]},
@@ -169,7 +170,7 @@ def test_complete_form_submission_and_results(api_client: TestClient) -> None:
                 "option_ids": [ids["multi_a"], ids["multi_b"]],
             },
             {"question_id": ids["rating"], "rating_value": 4},
-        ]
+        ],
     }
     headers = {"Idempotency-Key": "request-key-00001"}
     first = client.post(
@@ -216,8 +217,11 @@ def test_complete_form_submission_and_results(api_client: TestClient) -> None:
     listing = client.get(f"/api/v1/forms/{form_id}/submissions")
     assert listing.status_code == 200
     assert listing.json()["total"] == 1
+    assert listing.json()["items"][0]["respondent_name"] == "Алексей"
+    assert listing.json()["items"][0]["text_preview"] == "Very useful"
     detail = client.get(f"/api/v1/forms/{form_id}/submissions/{first.json()['id']}")
     assert detail.status_code == 200
+    assert detail.json()["respondent_name"] == "Алексей"
     assert len(detail.json()["answers"]) == 4
     assert detail.json()["answers"][0]["question_title"] == "What worked well?"
 

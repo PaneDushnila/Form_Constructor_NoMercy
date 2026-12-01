@@ -42,7 +42,16 @@ class SubmissionAnswerInput(APIModel):
 
 
 class SubmissionCreateRequest(APIModel):
+    respondent_name: str | None = Field(default=None, max_length=120)
     answers: list[SubmissionAnswerInput] = Field(max_length=100)
+
+    @field_validator("respondent_name")
+    @classmethod
+    def normalize_respondent_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        return normalized or None
 
 
 class SubmissionCreateResponse(APIModel):
@@ -53,6 +62,8 @@ class SubmissionCreateResponse(APIModel):
 class SubmissionListItem(APIModel):
     id: UUID
     submitted_at: str
+    respondent_name: str | None = None
+    text_preview: str | None = None
 
 
 class SubmissionListResponse(APIModel):
@@ -74,4 +85,5 @@ class SubmissionAnswerResponse(APIModel):
 class SubmissionDetailResponse(APIModel):
     id: UUID
     submitted_at: str
+    respondent_name: str | None = None
     answers: list[SubmissionAnswerResponse]

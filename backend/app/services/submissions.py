@@ -258,6 +258,7 @@ def create_submission(
     submission = Submission(
         form_id=form.id,
         form_version_id=version.id if version else None,
+        respondent_name=payload.respondent_name,
     )
     db.add(submission)
     db.flush()
@@ -313,9 +314,32 @@ def list_submissions(
         .limit(limit)
         .offset(offset)
     ).all()
+    submission_ids = [submission.id for submission in submissions]
+    text_preview_by_submission: dict[str, str] = {}
+    if submission_ids:
+        text_answers = db.execute(
+            select(Answer.submission_id, Answer.text_value)
+            .where(
+                Answer.submission_id.in_(submission_ids),
+                Answer.text_value.is_not(None),
+            )
+            .order_by(Answer.id)
+        ).all()
+        for submission_id, text_value in text_answers:
+            if submission_id in text_preview_by_submission or text_value is None:
+                continue
+            normalized = " ".join(text_value.split())
+            text_preview_by_submission[submission_id] = (
+                normalized[:180] + "…" if len(normalized) > 180 else normalized
+            )
     return {
         "items": [
-            {"id": submission.id, "submitted_at": submission.submitted_at}
+            {
+                "id": submission.id,
+                "submitted_at": submission.submitted_at,
+                "respondent_name": submission.respondent_name,
+                "text_preview": text_preview_by_submission.get(submission.id),
+            }
             for submission in submissions
         ],
         "total": total or 0,
@@ -403,5 +427,6 @@ def get_submission(
     return {
         "id": submission.id,
         "submitted_at": submission.submitted_at,
+        "respondent_name": submission.respondent_name,
         "answers": answer_data,
     }
