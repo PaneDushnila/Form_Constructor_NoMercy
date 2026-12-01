@@ -3,3 +3,11 @@
  .link-actions{display:grid;gap:8px}
  .public-link-button{margin-left:auto;border:1px solid #dfe3ec;border-radius:9px;background:#fff;color:#6156d9;padding:8px 12px;font-size:12px;font-weight:700}
  .public-form-link{border:0;background:none;color:#6156d9;padding:0;font-size:12px;font-weight:700}
+ .form-card-title{color:inherit;text-decoration:none}
+ .form-card-title h3{margin-bottom:5px}
+ .question-order-actions{display:flex;align-items:center;margin-left:auto;gap:2px}
+ .question-order-actions .icon-button{margin-left:0;font-size:17px;padding:2px 5px}
+ .pagination{display:flex;align-items:center;justify-content:center;gap:16px;margin:28px 0;color:#778197;font-size:13px}
+ .pagination .button{padding:9px 13px}
+ .result-skipped{margin:18px 0 0;font-size:12px}
+ @media(max-width:600px){.pagination{gap:8px;flex-wrap:wrap}.pagination span{order:-1;width:100%;text-align:center}}

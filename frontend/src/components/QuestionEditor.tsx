@@ -1,6 +1,205 @@
 import type { Question, QuestionType } from '../api/types'
-const labels: Record<QuestionType, string> = { text: 'Текст', single_choice: 'Один вариант', multiple_choice: 'Несколько вариантов', rating: 'Оценка' }
-export default function QuestionEditor({ question, index, onChange, onRemove }: { question: Question; index: number; onChange: (q: Question) => void; onRemove: () => void }) {
-  const patch = (p: Partial<Question>) => onChange({ ...question, ...p })
-  return <article className="question-editor"><div className="question-editor-head"><span className="question-number">{String(index + 1).padStart(2, '0')}</span><select value={question.type} onChange={e => patch({ type: e.target.value as QuestionType, options: ['single_choice', 'multiple_choice'].includes(e.target.value) ? question.options : [], rating_min: e.target.value === 'rating' ? 1 : null, rating_max: e.target.value === 'rating' ? 5 : null })}>{Object.entries(labels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select><button className="icon-button danger" onClick={onRemove} title="Удалить вопрос">×</button></div><input className="question-title" value={question.title} placeholder="Напишите вопрос" onChange={e => patch({ title: e.target.value })} /><label className="switch-line"><input type="checkbox" checked={question.required} onChange={e => patch({ required: e.target.checked })} /><span>Обязательный вопрос</span></label>{['single_choice', 'multiple_choice'].includes(question.type) && <div className="options-editor">{question.options.map((option, oi) => <div className="option-row" key={option.id}><span>•</span><input value={option.label} placeholder={`Вариант ${oi + 1}`} onChange={e => patch({ options: question.options.map(o => o.id === option.id ? { ...o, label: e.target.value } : o) })} /><button className="text-button" onClick={() => patch({ options: question.options.filter(o => o.id !== option.id) })}>Удалить</button></div>)}<button className="add-option" onClick={() => patch({ options: [...question.options, { id: crypto.randomUUID(), label: '' }] })}>+ Добавить вариант</button></div>}{question.type === 'rating' && <div className="range-row"><label>От <input type="number" min="0" max="9" value={question.rating_min ?? 1} onChange={e => patch({ rating_min: Number(e.target.value) })} /></label><label>До <input type="number" min="1" max="10" value={question.rating_max ?? 5} onChange={e => patch({ rating_max: Number(e.target.value) })} /></label></div>}</article>
+
+const labels: Record<QuestionType, string> = {
+  text: 'Текст',
+  single_choice: 'Один вариант',
+  multiple_choice: 'Несколько вариантов',
+  rating: 'Оценка',
+}
+
+const isChoice = (type: QuestionType) =>
+  type === 'single_choice' || type === 'multiple_choice'
+const MAX_OPTIONS = 30
+
+export default function QuestionEditor({
+  question,
+  index,
+  onChange,
+  onRemove,
+  onMoveUp,
+  onMoveDown,
+  canMoveDown = true,
+  readOnly = false,
+}: {
+  question: Question
+  index: number
+  onChange: (question: Question) => void
+  onRemove: () => void
+  onMoveUp: () => void
+  onMoveDown: () => void
+  canMoveDown?: boolean
+  readOnly?: boolean
+}) {
+  const patch = (changes: Partial<Question>) => onChange({ ...question, ...changes })
+
+  function changeType(type: QuestionType) {
+    const options =
+      isChoice(type) && question.options.length === 0
+        ? [
+            { id: crypto.randomUUID(), label: '' },
+            { id: crypto.randomUUID(), label: '' },
+          ]
+        : isChoice(type)
+          ? question.options
+          : []
+    patch({
+      type,
+      options,
+      rating_min: type === 'rating' ? 1 : null,
+      rating_max: type === 'rating' ? 5 : null,
+    })
+  }
+
+  return (
+    <article className="question-editor">
+      <div className="question-editor-head">
+        <span className="question-number">{String(index + 1).padStart(2, '0')}</span>
+        <select
+          value={question.type}
+          disabled={readOnly}
+          aria-label={`Тип вопроса ${index + 1}`}
+          onChange={event => changeType(event.target.value as QuestionType)}
+        >
+          {Object.entries(labels).map(([value, label]) => (
+            <option value={value} key={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+        {!readOnly && (
+          <div className="question-order-actions">
+            <button
+              type="button"
+              className="icon-button"
+              onClick={onMoveUp}
+              disabled={index === 0}
+              aria-label="Переместить вопрос вверх"
+              title="Переместить вверх"
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={onMoveDown}
+              disabled={!canMoveDown}
+              aria-label="Переместить вопрос вниз"
+              title="Переместить вниз"
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              className="icon-button danger"
+              onClick={onRemove}
+              title="Удалить вопрос"
+              aria-label="Удалить вопрос"
+            >
+              ×
+            </button>
+          </div>
+        )}
+      </div>
+
+      <input
+        className="question-title"
+        value={question.title}
+        maxLength={500}
+        disabled={readOnly}
+        placeholder="Напишите вопрос"
+        onChange={event => patch({ title: event.target.value })}
+      />
+
+      <label className="switch-line">
+        <input
+          type="checkbox"
+          checked={question.required}
+          disabled={readOnly}
+          onChange={event => patch({ required: event.target.checked })}
+        />
+        <span>Обязательный вопрос</span>
+      </label>
+
+      {isChoice(question.type) && (
+        <div className="options-editor">
+          {question.options.map((option, optionIndex) => (
+            <div className="option-row" key={option.id}>
+              <span aria-hidden="true">•</span>
+              <input
+                value={option.label}
+                maxLength={200}
+                disabled={readOnly}
+                placeholder={`Вариант ${optionIndex + 1}`}
+                onChange={event =>
+                  patch({
+                    options: question.options.map(item =>
+                      item.id === option.id
+                        ? { ...item, label: event.target.value }
+                        : item,
+                    ),
+                  })
+                }
+              />
+              {!readOnly && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() =>
+                    patch({
+                      options: question.options.filter(item => item.id !== option.id),
+                    })
+                  }
+                >
+                  Удалить
+                </button>
+              )}
+            </div>
+          ))}
+          {!readOnly && (
+            <button
+              type="button"
+              className="add-option"
+              disabled={question.options.length >= MAX_OPTIONS}
+              onClick={() =>
+                patch({
+                  options: [...question.options, { id: crypto.randomUUID(), label: '' }],
+                })
+              }
+            >
+              {question.options.length >= MAX_OPTIONS
+                ? 'Достигнут лимит вариантов'
+                : '+ Добавить вариант'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {question.type === 'rating' && (
+        <div className="range-row">
+          <label>
+            От
+            <input
+              type="number"
+              min="0"
+              max="9"
+              value={question.rating_min ?? 1}
+              disabled={readOnly}
+              onChange={event => patch({ rating_min: Number(event.target.value) })}
+            />
+          </label>
+          <label>
+            До
+            <input
+              type="number"
+              min="1"
+              max="10"
+              value={question.rating_max ?? 5}
+              disabled={readOnly}
+              onChange={event => patch({ rating_max: Number(event.target.value) })}
+            />
+          </label>
+        </div>
+      )}
+    </article>
+  )
 }

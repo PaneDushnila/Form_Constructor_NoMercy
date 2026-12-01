@@ -1,7 +1,85 @@
 import type { Question } from '../api/types'
-export default function QuestionInput({ question, value, onChange }: { question: Question; value: unknown; onChange: (value: unknown) => void }) {
-  if (question.type === 'text') return <textarea className="answer-textarea" placeholder="Ваш ответ" value={String(value ?? '')} onChange={e => onChange(e.target.value)} />
-  if (question.type === 'rating') return <div className="rating-input">{Array.from({ length: (question.rating_max ?? 5) - (question.rating_min ?? 1) + 1 }, (_, i) => (question.rating_min ?? 1) + i).map(n => <button key={n} type="button" className={value === n ? 'rating selected' : 'rating'} onClick={() => onChange(n)}>{n}</button>)}</div>
-  const selected = Array.isArray(value) ? value as string[] : []
-  return <div className="choice-list">{question.options.map(option => <label className="choice" key={option.id}><input type={question.type === 'single_choice' ? 'radio' : 'checkbox'} name={question.id} checked={question.type === 'single_choice' ? value === option.id : selected.includes(option.id)} onChange={() => onChange(question.type === 'single_choice' ? option.id : selected.includes(option.id) ? selected.filter(id => id !== option.id) : [...selected, option.id])} /><span>{option.label}</span></label>)}</div>
+
+export type AnswerValue = string | string[] | number
+
+export default function QuestionInput({
+  question,
+  value,
+  onChange,
+  disabled = false,
+}: {
+  question: Question
+  value: AnswerValue | undefined
+  onChange: (value: AnswerValue) => void
+  disabled?: boolean
+}) {
+  if (question.type === 'text') {
+    return (
+      <textarea
+        className="answer-textarea"
+        maxLength={5000}
+        placeholder="Ваш ответ"
+        value={typeof value === 'string' ? value : ''}
+        disabled={disabled}
+        onChange={event => onChange(event.target.value)}
+      />
+    )
+  }
+
+  if (question.type === 'rating') {
+    const minimum = question.rating_min ?? 1
+    const maximum = question.rating_max ?? 5
+    return (
+      <div className="rating-input" role="radiogroup" aria-label={question.title}>
+        {Array.from({ length: maximum - minimum + 1 }, (_, index) => minimum + index).map(
+          number => (
+            <button
+              key={number}
+              type="button"
+              className={value === number ? 'rating selected' : 'rating'}
+              disabled={disabled}
+              aria-pressed={value === number}
+              onClick={() => onChange(number)}
+            >
+              {number}
+            </button>
+          ),
+        )}
+      </div>
+    )
+  }
+
+  const selected = Array.isArray(value) ? value : []
+  return (
+    <div className="choice-list">
+      {question.options.map(option => {
+        const isSelected =
+          question.type === 'single_choice'
+            ? value === option.id
+            : selected.includes(option.id)
+        return (
+          <label className="choice" key={option.id}>
+            <input
+              type={question.type === 'single_choice' ? 'radio' : 'checkbox'}
+              name={question.id}
+              checked={isSelected}
+              disabled={disabled}
+              onChange={() => {
+                if (question.type === 'single_choice') {
+                  onChange(option.id)
+                  return
+                }
+                onChange(
+                  isSelected
+                    ? selected.filter(id => id !== option.id)
+                    : [...selected, option.id],
+                )
+              }}
+            />
+            <span>{option.label}</span>
+          </label>
+        )
+      })}
+    </div>
+  )
 }

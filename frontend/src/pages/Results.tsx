@@ -1,6 +1,232 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api } from '../api/client'
+import { api, formatApiError } from '../api/client'
 import type { Submission, SubmissionDetail, Summary } from '../api/types'
 import { ErrorState, Loading } from '../components/AsyncState'
-export default function Results() { const { formId, submissionId } = useParams(); const [summary, setSummary] = useState<Summary | null>(null); const [submissions, setSubmissions] = useState<Submission[]>([]); const [detail, setDetail] = useState<SubmissionDetail | null>(null); const [error, setError] = useState(''); const [loading, setLoading] = useState(true); useEffect(() => { if (!formId) return; const task = submissionId ? api.submission(formId, submissionId).then(setDetail) : Promise.all([api.summary(formId), api.submissions(formId)]).then(([s, list]) => { setSummary(s); setSubmissions(list.items) }); task.catch(e => setError(e.message)).finally(() => setLoading(false)) }, [formId, submissionId]); if (loading) return <main className="page"><Loading /></main>; if (error) return <main className="page"><ErrorState message={error} /></main>; if (detail) return <main className="page detail-page"><Link className="back-link" to={`/forms/${formId}/results`}>← Все ответы</Link><div className="detail-header"><p className="eyebrow">Ответ от {new Date(detail.submitted_at).toLocaleString('ru-RU')}</p><h1>Заполненная форма</h1></div>{detail.answers.map(a => <div className="answer-card" key={a.question_id}><span className="eyebrow">{a.question_type}</span><h3>{a.question_title}</h3><p>{a.text_value ?? a.rating_value ?? (a.options.length ? a.options.map(o => o.label).join(', ') : '—')}</p></div>)}</main>; return <main className="page results-page"><div className="page-heading"><div><Link className="back-link" to={`/forms/${formId}/edit`}>← К форме</Link><p className="eyebrow">Аналитика</p><h1>Результаты</h1></div></div>{summary && <><div className="metric-grid"><div className="metric-card"><span>Всего ответов</span><strong>{summary.total_submissions}</strong></div><div className="metric-card"><span>Вопросов</span><strong>{summary.questions.length}</strong></div><div className="metric-card"><span>Средняя заполненность</span><strong>{summary.total_submissions && summary.questions.length ? Math.round(summary.questions.reduce((a, q) => a + q.answered_count, 0) / summary.questions.length / summary.total_submissions * 100) : 0}%</strong></div></div><div className="results-list">{summary.questions.map(q => <div className="result-card" key={q.question_id}><div className="result-card-head"><div><span className="eyebrow">{q.type}</span><h3>{q.title || 'Без названия'}</h3></div><span className="muted">Ответили {q.answered_count}</span></div>{q.type === 'rating' && <div className="rating-result"><strong>{q.average ?? '—'}</strong><span>средняя оценка</span>{q.distribution?.map(item => <div className="bar-row" key={item.value}><span>{item.value}</span><div className="bar"><i style={{ width: `${summary.total_submissions ? item.count / summary.total_submissions * 100 : 0}%` }} /></div><small>{item.count}</small></div>)}</div>}{q.options && <div className="option-results">{q.options.map(option => <div className="bar-row" key={option.option_id}><span>{option.label || 'Без названия'}</span><div className="bar"><i style={{ width: `${summary.total_submissions ? option.count / summary.total_submissions * 100 : 0}%` }} /></div><small>{option.count}</small></div>)}</div>}</div>)}</div><div className="submissions-card"><div className="result-card-head"><h2>Последние ответы</h2><span className="muted">{submissions.length}</span></div>{submissions.length ? submissions.map(s => <Link className="submission-row" to={`/forms/${formId}/results/${s.id}`} key={s.id}><span>{s.id.slice(0, 8)}…</span><time>{new Date(s.submitted_at).toLocaleString('ru-RU')}</time><b>→</b></Link>) : <p className="muted">Пока нет ответов.</p>}</div></> }</main> }
+
+const PAGE_SIZE = 20
+const typeLabels = {
+  text: 'Текст',
+  single_choice: 'Один вариант',
+  multiple_choice: 'Несколько вариантов',
+  rating: 'Оценка',
+} as const
+
+export default function Results() {
+  const { formId, submissionId } = useParams()
+  const [summary, setSummary] = useState<Summary | null>(null)
+  const [submissions, setSubmissions] = useState<Submission[]>([])
+  const [submissionTotal, setSubmissionTotal] = useState(0)
+  const [detail, setDetail] = useState<SubmissionDetail | null>(null)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [page, setPage] = useState(0)
+  const [reloadToken, setReloadToken] = useState(0)
+
+  useEffect(() => {
+    setPage(0)
+  }, [formId])
+
+  useEffect(() => {
+    if (!formId) return
+    const controller = new AbortController()
+    setLoading(true)
+    setError('')
+    setDetail(null)
+    setSummary(null)
+    setSubmissions([])
+
+    const task = submissionId
+      ? api.submission(formId, submissionId, controller.signal).then(result => {
+          if (!controller.signal.aborted) setDetail(result)
+        })
+      : Promise.all([
+          api.summary(formId, controller.signal),
+          api.submissions(formId, {
+            limit: PAGE_SIZE,
+            offset: page * PAGE_SIZE,
+            signal: controller.signal,
+          }),
+        ]).then(([resultSummary, resultSubmissions]) => {
+          if (controller.signal.aborted) return
+          setSummary(resultSummary)
+          setSubmissions(resultSubmissions.items)
+          setSubmissionTotal(resultSubmissions.total)
+        })
+
+    task
+      .catch(errorValue => {
+        if (!controller.signal.aborted) setError(formatApiError(errorValue))
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+
+    return () => controller.abort()
+  }, [formId, submissionId, page, reloadToken])
+
+  if (loading) return <main className="page"><Loading /></main>
+  if (error) {
+    return (
+      <main className="page">
+        <ErrorState message={error} onRetry={() => setReloadToken(token => token + 1)} />
+      </main>
+    )
+  }
+
+  if (detail) {
+    return (
+      <main className="page detail-page">
+        <Link className="back-link" to={`/forms/${formId}/results`}>← Все ответы</Link>
+        <div className="detail-header">
+          <p className="eyebrow">Ответ от {new Date(detail.submitted_at).toLocaleString('ru-RU')}</p>
+          <h1>Заполненная форма</h1>
+        </div>
+        {detail.answers.map(answer => (
+          <div className="answer-card" key={answer.question_id}>
+            <span className="eyebrow">{typeLabels[answer.question_type]}</span>
+            <h3>{answer.question_title}</h3>
+            <p>
+              {answer.text_value ??
+                answer.rating_value ??
+                (answer.options.length ? answer.options.map(option => option.label).join(', ') : '—')}
+            </p>
+          </div>
+        ))}
+      </main>
+    )
+  }
+
+  const totalPages = Math.ceil(submissionTotal / PAGE_SIZE)
+  const averageCompletion =
+    summary && summary.total_submissions > 0 && summary.questions.length > 0
+      ? Math.round(
+          (summary.questions.reduce((total, question) => total + question.answered_count, 0) /
+            summary.questions.length /
+            summary.total_submissions) *
+            100,
+        )
+      : 0
+
+  return (
+    <main className="page results-page">
+      <div className="page-heading">
+        <div>
+          <Link className="back-link" to={`/forms/${formId}/edit`}>← К форме</Link>
+          <p className="eyebrow">Аналитика</p>
+          <h1>Результаты</h1>
+        </div>
+      </div>
+
+      {summary && (
+        <>
+          <div className="metric-grid">
+            <div className="metric-card"><span>Всего ответов</span><strong>{summary.total_submissions}</strong></div>
+            <div className="metric-card"><span>Вопросов</span><strong>{summary.questions.length}</strong></div>
+            <div className="metric-card"><span>Средняя заполненность</span><strong>{averageCompletion}%</strong></div>
+          </div>
+
+          <div className="results-list">
+            {summary.questions.map(question => {
+              const denominator = question.answered_count
+              return (
+                <div className="result-card" key={question.question_id}>
+                  <div className="result-card-head">
+                    <div>
+                      <span className="eyebrow">{typeLabels[question.type]}</span>
+                      <h3>{question.title || 'Без названия'}</h3>
+                    </div>
+                    <span className="muted">Ответили {question.answered_count}</span>
+                  </div>
+
+                  {question.type === 'rating' && question.distribution && (
+                    <div className="rating-result">
+                      <strong>{question.average ?? '—'}</strong>
+                      <span>средняя оценка</span>
+                      {question.distribution.map(item => {
+                        const percentage = denominator ? (item.count / denominator) * 100 : 0
+                        return (
+                          <div className="bar-row" key={item.value}>
+                            <span>{item.value}</span>
+                            <div className="bar" aria-label={`${percentage.toFixed(0)}%`}>
+                              <i style={{ width: `${Math.min(100, percentage)}%` }} />
+                            </div>
+                            <small>{item.count}</small>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {question.options && (
+                    <div className="option-results">
+                      {question.options.map(option => {
+                        const percentage = denominator ? (option.count / denominator) * 100 : 0
+                        return (
+                          <div className="bar-row" key={option.option_id}>
+                            <span>{option.label || 'Без названия'}</span>
+                            <div className="bar" aria-label={`${percentage.toFixed(0)}%`}>
+                              <i style={{ width: `${Math.min(100, percentage)}%` }} />
+                            </div>
+                            <small>{option.count}</small>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {question.skipped_count > 0 && (
+                    <p className="muted result-skipped">Пропустили вопрос: {question.skipped_count}</p>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+
+          <div className="submissions-card">
+            <div className="result-card-head">
+              <h2>Последние ответы</h2>
+              <span className="muted">{submissionTotal}</span>
+            </div>
+            {submissions.length ? (
+              submissions.map(submission => (
+                <Link
+                  className="submission-row"
+                  to={`/forms/${formId}/results/${submission.id}`}
+                  key={submission.id}
+                >
+                  <span>{submission.id.slice(0, 8)}…</span>
+                  <time>{new Date(submission.submitted_at).toLocaleString('ru-RU')}</time>
+                  <b>→</b>
+                </Link>
+              ))
+            ) : (
+              <p className="muted">Пока нет ответов.</p>
+            )}
+            {totalPages > 1 && (
+              <nav className="pagination" aria-label="Страницы ответов">
+                <button
+                  className="button secondary"
+                  type="button"
+                  disabled={page === 0}
+                  onClick={() => setPage(currentPage => currentPage - 1)}
+                >
+                  ← Назад
+                </button>
+                <span>Страница {page + 1} из {totalPages}</span>
+                <button
+                  className="button secondary"
+                  type="button"
+                  disabled={page >= totalPages - 1}
+                  onClick={() => setPage(currentPage => currentPage + 1)}
+                >
+                  Далее →
+                </button>
+              </nav>
+            )}
+          </div>
+        </>
+      )}
+    </main>
+  )
+}

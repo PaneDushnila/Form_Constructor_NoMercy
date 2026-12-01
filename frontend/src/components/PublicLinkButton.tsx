@@ -1,12 +1,39 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
+import { copyText } from '../utils/clipboard'
 
 export default function PublicLinkButton() {
-  const [copied, setCopied] = useState(false)
-  if (!window.location.pathname.startsWith('/f/')) return null
+  const location = useLocation()
+  const [status, setStatus] = useState<'idle' | 'copied' | 'error'>('idle')
+  const timeout = useRef<number | undefined>(undefined)
+  const isPublicForm = /^\/f\/[A-Za-z0-9_-]+$/.test(location.pathname)
+
+  useEffect(() => {
+    return () => {
+      if (timeout.current !== undefined) window.clearTimeout(timeout.current)
+    }
+  }, [])
+
+  if (!isPublicForm) return null
+
   async function copy() {
-    await navigator.clipboard.writeText(window.location.href)
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1600)
+    try {
+      await copyText(window.location.href)
+      setStatus('copied')
+    } catch {
+      setStatus('error')
+    }
+    if (timeout.current !== undefined) window.clearTimeout(timeout.current)
+    timeout.current = window.setTimeout(() => setStatus('idle'), 2000)
   }
-  return <button className="public-link-button" onClick={copy}>{copied ? 'Ссылка скопирована' : 'Скопировать ссылку'}</button>
+
+  return (
+    <button className="public-link-button" type="button" onClick={copy}>
+      {status === 'copied'
+        ? 'Ссылка скопирована'
+        : status === 'error'
+          ? 'Не удалось скопировать'
+          : 'Скопировать ссылку'}
+    </button>
+  )
 }
