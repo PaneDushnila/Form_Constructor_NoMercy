@@ -15,19 +15,29 @@ from app.db.dependencies import (
 )
 from app.db.models.authors import Author
 from app.schemas.forms import (
+    CollectionStatusRequest,
     FormCreateRequest,
     FormListResponse,
     FormResponse,
     FormUpdateRequest,
+    FormVersionListResponse,
     PublishRequest,
     PublishResponse,
 )
 from app.services.forms import (
+    archive_form,
+    change_collection,
     create_form,
+    create_version_draft,
+    delete_form,
     get_form,
     list_forms,
+    list_versions,
     publish_form,
+    publish_version,
     replace_form,
+    restore_form,
+    update_version,
 )
 
 router = APIRouter(prefix="/forms", tags=["Forms"])
@@ -45,22 +55,8 @@ def create_form_endpoint(
     db: Annotated[Session, Depends(get_db)],
     author: Annotated[Author | None, Depends(get_optional_author)],
 ):
-    """
-    Создать черновик формы.
-
-    Если у автора нет действующей сессии, сервис создаёт автора
-    и новую сессию, возвращая сырой токен для установки cookie.
-
-    Результат create_form содержит сериализованную форму и session_token.
-
-    session_token равен None, если действующая сессия уже была.
-    """
-    form, session_token = create_form(
-        db=db,
-        payload=payload,
-        author=author,
-    )
-
+    """Создать черновик формы."""
+    form, session_token = create_form(db=db, payload=payload, author=author)
     if session_token is not None:
         response.set_cookie(
             key=SESSION_COOKIE,
@@ -72,63 +68,29 @@ def create_form_endpoint(
             path="/api/v1",
             max_age=60 * 60 * 24 * SESSION_TTL_DAYS,
         )
-
     response.headers["Location"] = f"/api/v1/forms/{form['id']}"
-
     return form
 
 
-@router.get(
-    "",
-    response_model=FormListResponse,
-)
+@router.get("", response_model=FormListResponse)
 def get_forms(
     db: Annotated[Session, Depends(get_db)],
     author: Annotated[Author | None, Depends(get_optional_author)],
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
-    """
-    Получить список форм текущего автора.
-
-    Без действующей сессии возвращается пустой список.
-    """
     if author is None:
-        return FormListResponse(
-            items=[],
-            total=0,
-            limit=limit,
-            offset=offset,
-        )
-
-    return list_forms(
-        db=db,
-        author_id=author.id,
-        limit=limit,
-        offset=offset,
-    )
+        return FormListResponse(items=[], total=0, limit=limit, offset=offset)
+    return list_forms(db=db, author_id=author.id, limit=limit, offset=offset)
 
 
-@router.get(
-    "/{form_id}",
-    response_model=FormResponse,
-)
+@router.get("/{form_id}", response_model=FormResponse)
 def get_form_by_id(
     form_id: UUID,
     db: Annotated[Session, Depends(get_db)],
     author: Annotated[Author, Depends(get_current_author)],
 ):
-    """
-    Получить полную авторскую схему формы.
-
-    Сервис должен искать форму только среди форм данного автора.
-    Если форма чужая или не существует, возвращается 404.
-    """
-    return get_form(
-        db=db,
-        form_id=str(form_id),
-        author_id=author.id,
-    )
+    return get_form(db=db, form_id=str(form_id), author_id=author.id)
 
 
 @router.put(
@@ -142,18 +104,7 @@ def update_form(
     db: Annotated[Session, Depends(get_db)],
     author: Annotated[Author, Depends(get_current_author)],
 ):
-    """
-    Полностью заменить редактируемые поля черновика.
-
-    Сервис обязан в одной транзакции:
-    - проверить владельца формы;
-    - проверить статус draft;
-    - проверить revision;
-    - заменить вопросы и варианты;
-    - увеличить revision на 1.
-
-    При конфликте ревизии или опубликованном статусе — 409.
-    """
+    """Заменить содержимое черновика первой публикации."""
     return replace_form(
         db=db,
         form_id=str(form_id),
@@ -173,10 +124,162 @@ def publish_form_endpoint(
     db: Annotated[Session, Depends(get_db)],
     author: Annotated[Author, Depends(get_current_author)],
 ):
-    """Publish a complete draft using optimistic revision checking."""
     return publish_form(
         db=db,
         form_id=str(form_id),
         author_id=author.id,
         revision=payload.revision,
     )
+
+
+@router.get(
+    "/{form_id}/versions",
+    response_model=FormVersionListResponse,
+)
+def get_form_versions(
+    form_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
+):
+    return list_versions(db=db, form_id=str(form_id), author_id=author.id)
+
+
+@router.post(
+    "/{form_id}/versions/draft",
+    response_model=FormResponse,
+    dependencies=[Depends(verify_origin)],
+)
+def create_form_version_draft(
+    form_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
+):
+    return create_version_draft(db=db, form_id=str(form_id), author_id=author.id)
+
+
+@router.put(
+    "/{form_id}/versions/{version_id}",
+    response_model=FormResponse,
+    dependencies=[Depends(verify_origin)],
+)
+def update_form_version(
+    form_id: UUID,
+    version_id: UUID,
+    payload: FormUpdateRequest,
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
+):
+    return update_version(
+        db=db,
+        form_id=str(form_id),
+        version_id=str(version_id),
+        author_id=author.id,
+        payload=payload,
+    )
+
+
+@router.post(
+    "/{form_id}/versions/{version_id}/publish",
+    response_model=PublishResponse,
+    dependencies=[Depends(verify_origin)],
+)
+def publish_form_version(
+    form_id: UUID,
+    version_id: UUID,
+    payload: PublishRequest,
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
+):
+    return publish_version(
+        db=db,
+        form_id=str(form_id),
+        version_id=str(version_id),
+        author_id=author.id,
+        revision=payload.revision,
+    )
+
+
+@router.patch(
+    "/{form_id}/collection",
+    response_model=FormResponse,
+    dependencies=[Depends(verify_origin)],
+)
+def set_collection_status(
+    form_id: UUID,
+    payload: CollectionStatusRequest,
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
+):
+    return change_collection(
+        db=db,
+        form_id=str(form_id),
+        author_id=author.id,
+        collection_status=payload.status,
+    )
+
+
+@router.post(
+    "/{form_id}/close",
+    response_model=FormResponse,
+    dependencies=[Depends(verify_origin)],
+)
+def close_collection(
+    form_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
+):
+    return change_collection(db, str(form_id), author.id, "closed")
+
+
+@router.post(
+    "/{form_id}/reopen",
+    response_model=FormResponse,
+    dependencies=[Depends(verify_origin)],
+)
+def reopen_collection(
+    form_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
+):
+    return change_collection(db, str(form_id), author.id, "open")
+
+
+@router.post(
+    "/{form_id}/archive",
+    response_model=FormResponse,
+    dependencies=[Depends(verify_origin)],
+)
+def archive_form_endpoint(
+    form_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
+):
+    return archive_form(db=db, form_id=str(form_id), author_id=author.id)
+
+
+@router.post(
+    "/{form_id}/restore",
+    response_model=FormResponse,
+    dependencies=[Depends(verify_origin)],
+)
+def restore_form_endpoint(
+    form_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
+):
+    return restore_form(db=db, form_id=str(form_id), author_id=author.id)
+
+
+@router.delete(
+    "/{form_id}",
+    status_code=204,
+    response_class=Response,
+    dependencies=[Depends(verify_origin)],
+)
+def delete_form_endpoint(
+    form_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
+):
+    delete_form(db=db, form_id=str(form_id), author_id=author.id)
+    return Response(status_code=204)

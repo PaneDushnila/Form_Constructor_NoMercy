@@ -7,8 +7,9 @@
 - **Автор** создаёт опрос, редактирует название, описание, состав и порядок вопросов, публикует форму и получает ссылку. В кабинете он видит свои формы, сводку и отдельные заполненные анкеты.
 - **Респондент** без аккаунта открывает `/f/{slug}`, заполняет форму, получает подтверждение отправки. Публичная ссылка не даёт доступа к результатам.
 - Типы вопросов: `text`, `single_choice`, `multiple_choice`, `rating`. Для оценки используются целые числа, диапазон настраивается, по умолчанию 1–5.
-- **Решение для MVP:** `draft → published`. Черновик может быть незаполненным; публикация проверяет готовность всей формы. Опубликованные название, описание, вопросы и варианты неизменяемы. Это исключает смешивание статистики по разным формулировкам. Если редактирование уже опубликованных форм станет обязательным, следует ввести неизменяемые версии и привязывать анкеты к версии, а не снимать блокировку.
-- Публикация по ссылке означает «доступно любому, у кого есть ссылка», а не приватность. Нет каталога форм, аккаунтов, ролей, ветвления, совместного редактирования, экспорта и запрета на повторное прохождение. После публикации форма продолжает принимать ответы; закрытие сбора вне MVP. Если форма содержит персональные данные, автор должен не использовать учебный стенд для реального сбора: политика хранения и удаления данных не входит в MVP.
+- Жизненный цикл формы: `draft → published`, а опубликованная форма может иметь состояние сбора `open/closed` и отдельное состояние `archived`. Архив закрывает сбор и скрывает публичную ссылку, но результаты остаются доступны владельцу.
+- Каждая публикация — неизменяемая версия формы. Редактирование опубликованной формы создаёт draft следующей версии; публикация новой версии не меняет вопросы и результаты старых версий. Анкета всегда привязана к версии, по которой она была заполнена.
+- Публикация по ссылке означает «доступно любому, у кого есть ссылка», а не приватность. Нет каталога форм, аккаунтов, ролей, ветвления, совместного редактирования, экспорта и запрета на повторное прохождение. Автор может закрыть и повторно открыть сбор, архивировать, восстановить или безвозвратно удалить форму вместе со всеми результатами. Если форма содержит персональные данные, автор должен не использовать учебный стенд для реального сбора.
 
 ## 2. Архитектура и технологии
 
@@ -68,12 +69,21 @@ frontend/
 | `GET /forms?limit=20&offset=0` | Список своих форм: ID, заголовок, статус, даты, публичный путь после публикации | `200` |
 | `GET /forms/{formId}` | Полная авторская схема, включая `revision`, статус, вопросы и варианты | `200` |
 | `PUT /forms/{formId}` | Заменить редактируемые поля черновика целиком: `{revision, title, description, questions}`. Порядок задан массивами | `200`, обновлённая форма |
-| `POST /forms/{formId}/publish` | Опубликовать черновик; тело `{revision}`. Вернуть статус, новую ревизию, `slug` и `public_path` | `200` |
-| `GET /public/forms/{slug}` | Получить только опубликованную схему: название, описание, вопросы и настройки. Без данных автора и результатов | `200` |
+| `POST /forms/{formId}/publish` | Опубликовать первый черновик; тело `{revision}` | `200` |
+| `GET /forms/{formId}/versions` | Получить опубликованные версии и draft следующей версии | `200` |
+| `POST /forms/{formId}/versions/draft` | Создать draft новой версии из текущей опубликованной схемы | `200` |
+| `PUT /forms/{formId}/versions/{versionId}` | Редактировать draft версии с проверкой `revision` | `200` |
+| `POST /forms/{formId}/versions/{versionId}/publish` | Опубликовать новую версию, сохранив предыдущие результаты | `200` |
+| `PATCH /forms/{formId}/collection` | Установить `status: open` или `closed`; также доступны `POST /close` и `POST /reopen` | `200` |
+| `POST /forms/{formId}/archive` | Закрыть и архивировать форму; результаты не удаляются | `200` |
+| `POST /forms/{formId}/restore` | Восстановить форму в закрытом состоянии | `200` |
+| `DELETE /forms/{formId}` | Безвозвратно удалить форму, версии, вопросы, ответы и результаты | `204` |
+| `GET /public/forms/{slug}` | Получить схему текущей опубликованной версии. Архив скрывается | `200` |
 | `POST /public/forms/{slug}/submissions` | Проверить и сохранить анкету целиком; обязательный `Idempotency-Key` позволяет повторить запрос без второй анкеты | `201` (или `200` для повторного идемпотентного запроса) |
-| `GET /forms/{formId}/results/summary` | Количество анкет и агрегаты по вопросам опубликованной формы | `200` |
-| `GET /forms/{formId}/submissions?limit=20&offset=0` | Список анкет: ID и время отправки | `200` |
-| `GET /forms/{formId}/submissions/{submissionId}` | Одна анкета: ID, время, ответы; подписи берутся из неизменяемой схемы формы | `200` |
+| `GET /forms/{formId}/results/summary` | Сводка текущей опубликованной версии | `200` |
+| `GET /forms/{formId}/versions/{versionId}/results/summary` | Сводка конкретной версии | `200` |
+| `GET /forms/{formId}/versions/{versionId}/submissions` | Ответы конкретной версии | `200` |
+| `GET /forms/{formId}/versions/{versionId}/submissions/{submissionId}` | Детализация ответа с историческими подписями версии | `200` |
 
 Списки возвращают `{items, total, limit, offset}`, `limit` от 1 до 100. Сортировка форм — `updated_at DESC, id DESC`, анкет — `submitted_at DESC, id DESC`. При одновременном добавлении строк offset-пагинация может смещаться; для MVP это допустимо. Публичный POST требует `Idempotency-Key` длиной 16–128 ASCII-символов: ключ хранится в отдельной таблице вместе с хешем тела запроса, статусом и результатом, имеет TTL (например, 24 часа), а повтор с тем же ключом и другим телом получает `409`. Это защищает от дубля при таймауте клиента; одно только отключение кнопки не защищает от повторного HTTP-запроса.
 
@@ -143,11 +153,12 @@ erDiagram
 | Таблица | Поля и ограничения |
 | --- | --- |
 | `authors` | `id PK`, `session_token_hash UQ`, `session_expires_at`, `created_at` |
-| `forms` | `id PK`, `owner_id FK→authors.id`, `title`, `description`, `status` (`draft`/`published`), `revision INTEGER >= 1`, `slug NULL UQ`, `created_at`, `updated_at`, `published_at NULL`; черновик не имеет `slug` и времени публикации, у опубликованной формы заполнены оба |
-| `questions` | `id PK`, `form_id FK→forms.id`, `type`, `title`, `required`, `position INTEGER >= 0`, `rating_min NULL`, `rating_max NULL`; `UQ(form_id, position)`, `UQ(id, form_id)`; границы заполнены и допустимы только для `rating` |
+| `forms` | `id PK`, `owner_id FK→authors.id`, `title`, `description`, `status` (`draft`/`published`), `collection_status` (`open`/`closed`), `revision INTEGER >= 1`, `slug NULL UQ`, `created_at`, `updated_at`, `published_at NULL`, `archived_at NULL`; архив закрывает публичный доступ, но не удаляет результаты |
+| `form_versions` | `id PK`, `form_id FK→forms.id`, `version_number`, `state` (`draft`/`published`), `title`, `description`, `created_at`, `published_at`; `UQ(form_id, version_number)`; опубликованная версия неизменяема |
+| `questions` | `id PK`, `form_id FK→forms.id`, `version_id NULL FK→form_versions.id`, `type`, `title`, `required`, `position INTEGER >= 0`, `rating_min NULL`, `rating_max NULL`; позиции уникальны внутри версии; legacy draft допускает `version_id NULL` |
 | `question_options` | `id PK`, `question_id FK→questions.id`, `label`, `position INTEGER >= 0`; `UQ(question_id, position)`, `UQ(id, question_id)` |
-| `submissions` | `id PK`, `form_id FK→forms.id`, `submitted_at`; `UQ(id, form_id)`; повторная доставка определяется через отдельную `submission_idempotency` (см. ниже) |
-| `answers` | `id PK`, `submission_id`, `form_id`, `question_id`, `text_value NULL`, `rating_value INTEGER NULL`; `UQ(submission_id, question_id)`, `UQ(id, question_id)`; оба значения не могут быть заполнены одновременно; для выбора оба `NULL` |
+| `submissions` | `id PK`, `form_id FK→forms.id`, `form_version_id NULL FK→form_versions.id`, `submitted_at`; `UQ(id, form_id)`; каждая новая анкета сохраняет опубликованную версию; повторная доставка определяется через отдельную `submission_idempotency` (см. ниже) |
+| `answers` | `id PK`, `submission_id`, `form_id`, `form_version_id NULL`, `question_id`, `text_value NULL`, `rating_value INTEGER NULL`; `UQ(submission_id, question_id)`; снимок версии не меняется вместе с новой публикацией |
 | `answer_options` | `answer_id`, `question_id`, `option_id`; составной `PK(answer_id, option_id)` |
 | `submission_idempotency` | `form_id FK→forms.id`, `idempotency_key`, `request_hash`, `submission_id NULL`, `response_status`, `created_at`; `PK(form_id, idempotency_key)`, `UQ(submission_id, form_id)`, индекс/очистка по `created_at`; составной FK `(submission_id, form_id) → submissions(id, form_id)` |
 
@@ -182,6 +193,6 @@ erDiagram
 2. **Редактор:** сессия автора, список, создание, полное сохранение, изменение порядка, публикация. Проверка: незаполненная форма сохраняется как черновик, но не публикуется; устаревшая ревизия не перезаписывает данные; опубликованная структура неизменяема.
 3. **Прохождение:** публичный экран и отправка всех четырёх типов. Проверка: черновик недоступен по публичному API; неизвестные ID и невалидные ответы не оставляют ни анкеты, ни части ответов в БД; валидная анкета сохраняется после перезапуска приложения.
 4. **Результаты:** сводка, графики, список и детализация. Проверка: фиксированный набор анкет даёт ожидаемые нули, суммы и среднее; варианты из `multiple_choice` не увеличивают число анкет; чужой автор не видит ни сводку, ни отдельную анкету.
-5. **Безопасность и демонстрация:** включить HTTPS, production rate limit на публичные GET/POST и создание форм, CSP и запрет framing (`frame-ancestors 'none'`), ограниченный список `Origin`, лимит HTTP-тела, не логировать тела ответов, cookie и токены, не собирать реальные чувствительные данные в учебной демонстрации. Backend добавляет security headers и HSTS для HTTPS production; TLS termination и redirect остаются задачей reverse proxy. Для анонимной авторской cookie достаточно `SameSite=Lax` только при одном origin; если frontend и API разводятся по site/origin, нужно явно добавить CSRF-токен и не полагаться на CORS как на CSRF-защиту. Сквозной сценарий: создать → опубликовать → открыть по ссылке → отправить → увидеть обновление сводки и анкету.
+5. **Безопасность и демонстрация:** включить HTTPS, production rate limit на публичные GET/POST и создание форм, CSP и запрет framing (`frame-ancestors 'none'`), ограниченный список `Origin`, лимит HTTP-тела, не логировать тела ответов, cookie и токены. Backend добавляет security headers и HSTS для HTTPS production; TLS termination и redirect остаются задачей reverse proxy. Для анонимной авторской cookie достаточно `SameSite=Lax` только при одном origin; если frontend и API разводятся по site/origin, нужно явно добавить CSRF-токен и не полагаться на CORS как на CSRF-защиту. Сквозной сценарий: создать → опубликовать → отправить ответ → закрыть и снова открыть сбор → создать новую версию → проверить раздельные результаты → архивировать или удалить форму.
 
 Минимум CI: `ruff check`, `ruff format --check`, `pytest`, проверка типов и production-сборка фронтенда. Интеграционные тесты API используют отдельную временную SQLite БД с применёнными миграциями и включёнными внешними ключами.

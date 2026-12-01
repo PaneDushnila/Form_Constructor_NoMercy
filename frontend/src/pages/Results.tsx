@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { api, formatApiError } from '../api/client'
-import type { Submission, SubmissionDetail, Summary } from '../api/types'
+import type { FormVersion, Submission, SubmissionDetail, Summary } from '../api/types'
 import { ErrorState, Loading } from '../components/AsyncState'
 
 const PAGE_SIZE = 20
@@ -14,6 +14,10 @@ const typeLabels = {
 
 export default function Results() {
   const { formId, submissionId } = useParams()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const selectedVersionId = searchParams.get('version') || undefined
+  const [versions, setVersions] = useState<FormVersion[]>([])
+  const [versionsLoading, setVersionsLoading] = useState(true)
   const [summary, setSummary] = useState<Summary | null>(null)
   const [submissions, setSubmissions] = useState<Submission[]>([])
   const [submissionTotal, setSubmissionTotal] = useState(0)
@@ -24,11 +28,38 @@ export default function Results() {
   const [reloadToken, setReloadToken] = useState(0)
 
   useEffect(() => {
-    setPage(0)
-  }, [formId])
+    if (!formId) return
+    const controller = new AbortController()
+    setVersionsLoading(true)
+    api
+      .versions(formId, controller.signal)
+      .then(result => {
+        if (controller.signal.aborted) return
+        const published = result.items.filter(version => version.state === 'published')
+        setVersions(published)
+        const requested = searchParams.get('version')
+        const selected = published.some(version => version.id === requested)
+          ? requested
+          : published[0]?.id
+        if (selected && selected !== requested) {
+          setSearchParams({ version: selected }, { replace: true })
+        }
+      })
+      .catch(errorValue => {
+        if (!controller.signal.aborted) setError(formatApiError(errorValue))
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setVersionsLoading(false)
+      })
+    return () => controller.abort()
+  }, [formId, reloadToken])
 
   useEffect(() => {
-    if (!formId) return
+    setPage(0)
+  }, [formId, selectedVersionId])
+
+  useEffect(() => {
+    if (!formId || versionsLoading) return
     const controller = new AbortController()
     setLoading(true)
     setError('')
@@ -37,12 +68,13 @@ export default function Results() {
     setSubmissions([])
 
     const task = submissionId
-      ? api.submission(formId, submissionId, controller.signal).then(result => {
+      ? api.submission(formId, submissionId, selectedVersionId, controller.signal).then(result => {
           if (!controller.signal.aborted) setDetail(result)
         })
       : Promise.all([
-          api.summary(formId, controller.signal),
+          api.summary(formId, selectedVersionId, controller.signal),
           api.submissions(formId, {
+            versionId: selectedVersionId,
             limit: PAGE_SIZE,
             offset: page * PAGE_SIZE,
             signal: controller.signal,
@@ -63,9 +95,9 @@ export default function Results() {
       })
 
     return () => controller.abort()
-  }, [formId, submissionId, page, reloadToken])
+  }, [formId, submissionId, page, reloadToken, selectedVersionId, versionsLoading])
 
-  if (loading) return <main className="page"><Loading /></main>
+  if (loading || versionsLoading) return <main className="page"><Loading /></main>
   if (error) {
     return (
       <main className="page">
@@ -74,17 +106,20 @@ export default function Results() {
     )
   }
 
+  const versionQuery = selectedVersionId ? `?version=${encodeURIComponent(selectedVersionId)}` : ''
+
   if (detail) {
     return (
       <main className="page detail-page">
-        <Link className="back-link" to={`/forms/${formId}/results`}>← Все ответы</Link>
+        <Link className="back-link" to={`/forms/${formId}/results${versionQuery}`}>← Все ответы</Link>
         <div className="detail-header">
           <p className="eyebrow">Ответ от {new Date(detail.submitted_at).toLocaleString('ru-RU')}</p>
           <h1>Заполненная форма</h1>
+          {selectedVersionId && <p className="muted">Ответ сохранён в выбранной версии формы.</p>}
         </div>
         {detail.answers.map(answer => (
           <div className="answer-card" key={answer.question_id}>
-            <span className="eyebrow">{typeLabels[answer.question_type]}</span>
+            <span className="eyebrow">{typeLabels[answer.question_type as keyof typeof typeLabels]}</span>
             <h3>{answer.question_title}</h3>
             <p>
               {answer.text_value ??
@@ -108,6 +143,10 @@ export default function Results() {
         )
       : 0
 
+  function selectVersion(value: string) {
+    setSearchParams(value ? { version: value } : {})
+  }
+
   return (
     <main className="page results-page">
       <div className="page-heading">
@@ -116,6 +155,18 @@ export default function Results() {
           <p className="eyebrow">Аналитика</p>
           <h1>Результаты</h1>
         </div>
+        {versions.length > 0 && (
+          <label className="version-select">
+            <span>Версия результатов</span>
+            <select value={selectedVersionId ?? versions[0].id} onChange={event => selectVersion(event.target.value)}>
+              {versions.map(version => (
+                <option key={version.id} value={version.id}>
+                  v{version.version_number} · {version.title || 'Без названия'}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
 
       {summary && (
@@ -192,7 +243,7 @@ export default function Results() {
               submissions.map(submission => (
                 <Link
                   className="submission-row"
-                  to={`/forms/${formId}/results/${submission.id}`}
+                  to={`/forms/${formId}/results/${submission.id}${versionQuery}`}
                   key={submission.id}
                 >
                   <span>{submission.id.slice(0, 8)}…</span>

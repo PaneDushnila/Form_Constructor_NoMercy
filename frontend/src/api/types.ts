@@ -1,5 +1,6 @@
 export type QuestionType = 'text' | 'single_choice' | 'multiple_choice' | 'rating'
-export type FormStatus = 'draft' | 'published'
+export type FormStatus = 'draft' | 'published' | 'archived'
+export type CollectionStatus = 'open' | 'closed'
 
 export type Option = {
   id: string
@@ -24,12 +25,17 @@ export type Form = {
   title: string
   description: string
   status: FormStatus
+  collection_status: CollectionStatus
   revision: number
   slug: string | null
   public_path: string | null
   created_at: string
   updated_at: string
   published_at: string | null
+  archived_at: string | null
+  published_version: number | null
+  draft_version: number | null
+  editing_version_id: string | null
   questions: Question[]
 }
 
@@ -37,10 +43,14 @@ export type FormListItem = {
   id: string
   title: string
   status: FormStatus
+  collection_status: CollectionStatus
   revision: number
   created_at: string
   updated_at: string
   published_at: string | null
+  archived_at: string | null
+  published_version: number | null
+  draft_version: number | null
   public_path: string | null
 }
 
@@ -58,7 +68,9 @@ export type FormUpdateRequest = {
   questions: QuestionInput[]
 }
 
-export type PublicForm = Pick<Form, 'id' | 'title' | 'description' | 'questions'>
+export type PublicForm = Pick<Form, 'id' | 'title' | 'description' | 'questions'> & {
+  collection_status?: CollectionStatus
+}
 
 export type AnswerInput =
   | { question_id: string; text_value: string }
@@ -122,10 +134,28 @@ export type SubmissionDetail = {
 export type PublishResponse = {
   id: string
   status: 'published'
+  collection_status: CollectionStatus
   revision: number
+  version_number: number
   slug: string
   public_path: string
   published_at: string
+}
+
+export type FormVersion = {
+  id: string
+  form_id: string
+  version_number: number
+  state: 'draft' | 'published'
+  title: string
+  description: string
+  created_at: string
+  published_at: string | null
+  questions: Question[]
+}
+
+export type FormVersionListResponse = {
+  items: FormVersion[]
 }
 
 export type ApiErrorDetail = {

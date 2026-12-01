@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useParams } from 'react-router-dom'
-import { api, formatApiError } from '../api/client'
+import { api, ApiError, formatApiError } from '../api/client'
 import type { AnswerInput, PublicForm } from '../api/types'
 import QuestionInput, { type AnswerValue } from '../components/QuestionInput'
 import { ErrorState, Loading } from '../components/AsyncState'
@@ -20,6 +20,7 @@ export default function PublicFormPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [submitted, setSubmitted] = useState(false)
+  const [closed, setClosed] = useState(false)
   const [sending, setSending] = useState(false)
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
@@ -30,6 +31,7 @@ export default function PublicFormPage() {
     setAnswers({})
     setError('')
     setSubmitted(false)
+    setClosed(false)
     setSending(false)
     setIdempotencyKey(null)
     setLoading(true)
@@ -43,7 +45,9 @@ export default function PublicFormPage() {
     api
       .getPublicForm(slug, controller.signal)
       .then(loadedForm => {
-        if (!controller.signal.aborted) setForm(loadedForm)
+        if (controller.signal.aborted) return
+        setForm(loadedForm)
+        setClosed(loadedForm.collection_status === 'closed')
       })
       .catch(errorValue => {
         if (!controller.signal.aborted) setError(formatApiError(errorValue))
@@ -64,7 +68,7 @@ export default function PublicFormPage() {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (!form || !slug) return
+    if (!form || !slug || closed) return
     setError('')
 
     const missing = form.questions.some(question =>
@@ -102,6 +106,9 @@ export default function PublicFormPage() {
       setIdempotencyKey(null)
     } catch (errorValue) {
       // Keep the key: a retry after a network/503 failure must be the same request.
+      if (errorValue instanceof ApiError && errorValue.code === 'collection_closed') {
+        setClosed(true)
+      }
       setError(formatApiError(errorValue))
     } finally {
       setSending(false)
@@ -138,6 +145,7 @@ export default function PublicFormPage() {
           {form.description && <p>{form.description}</p>}
         </div>
         {error && <div className="inline-error" role="alert">{error}</div>}
+        {closed && <div className="closed-notice" role="status">Сбор ответов по этой форме закрыт.</div>}
         {form.questions.map((question, index) => (
           <section className="public-question" key={question.id}>
             <div className="question-label">
@@ -148,13 +156,13 @@ export default function PublicFormPage() {
             <QuestionInput
               question={question}
               value={answers[question.id]}
-              disabled={sending}
+              disabled={sending || closed}
               onChange={value => updateAnswer(question.id, value)}
             />
           </section>
         ))}
-        <button className="button primary submit-button" type="submit" disabled={sending}>
-          {sending ? 'Отправка…' : idempotencyKey ? 'Повторить отправку' : 'Отправить ответы'}
+        <button className="button primary submit-button" type="submit" disabled={sending || closed}>
+          {closed ? 'Сбор закрыт' : sending ? 'Отправка…' : idempotencyKey ? 'Повторить отправку' : 'Отправить ответы'}
         </button>
         <p className="form-footnote">Ваш ответ будет сохранён анонимно</p>
       </form>

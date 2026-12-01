@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Literal
 from uuid import UUID
 
 from pydantic import Field, StrictInt, field_validator, model_validator
@@ -11,6 +12,7 @@ class PublicFormResponse(APIModel):
     id: UUID
     title: str
     description: str
+    collection_status: Literal["open", "closed"] | None = None
     questions: list[QuestionResponse]
 
 

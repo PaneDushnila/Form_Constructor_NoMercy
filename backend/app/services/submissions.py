@@ -15,6 +15,7 @@ from app.db import (
     Answer,
     AnswerOption,
     Form,
+    FormVersion,
     Question,
     Submission,
     SubmissionIdempotency,
@@ -46,24 +47,51 @@ def _invalid_answers(problems: list[dict[str, str]]) -> HTTPException:
     )
 
 
-def _published_form(db: Session, slug: str) -> Form:
+def _published_form(
+    db: Session, slug: str
+) -> tuple[Form, FormVersion | None, list[Question]]:
     form = db.scalar(
         select(Form)
-        .where(Form.slug == slug, Form.status == "published")
-        .options(selectinload(Form.questions).selectinload(Question.options))
+        .where(
+            Form.slug == slug,
+            Form.status == "published",
+            Form.archived_at.is_(None),
+        )
+        .options(
+            selectinload(Form.questions).selectinload(Question.options),
+            selectinload(Form.versions)
+            .selectinload(FormVersion.questions)
+            .selectinload(Question.options),
+        )
     )
     if form is None:
         raise HTTPException(
             status_code=404,
             detail={"code": "form_not_found", "message": "Форма не найдена"},
         )
-    return form
+    if form.collection_status != "open":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "collection_closed",
+                "message": "Сбор ответов по этой форме закрыт",
+            },
+        )
+    versions = [version for version in form.versions if version.state == "published"]
+    version = max(versions, key=lambda item: item.version_number, default=None)
+    if version is not None:
+        return form, version, list(version.questions)
+    return (
+        form,
+        None,
+        [question for question in form.questions if question.version_id is None],
+    )
 
 
 def _validate_answers(
-    form: Form, payload: SubmissionCreateRequest
+    questions: list[Question], payload: SubmissionCreateRequest
 ) -> dict[str, SubmissionAnswerInput]:
-    questions = {question.id: question for question in form.questions}
+    questions_by_id = {question.id: question for question in questions}
     answers_by_question: dict[str, SubmissionAnswerInput] = {}
     problems: list[dict[str, str]] = []
     for index, answer in enumerate(payload.answers):
@@ -74,7 +102,7 @@ def _validate_answers(
                 {"path": f"{path}.question_id", "code": "duplicate_question"}
             )
             continue
-        question = questions.get(question_id)
+        question = questions_by_id.get(question_id)
         if question is None:
             problems.append({"path": f"{path}.question_id", "code": "unknown_question"})
             continue
@@ -110,13 +138,10 @@ def _validate_answers(
                     {"path": f"{path}.rating_value", "code": "out_of_range"}
                 )
 
-    for question in form.questions:
+    for question in questions:
         if question.required and question.id not in answers_by_question:
             problems.append(
-                {
-                    "path": "answers",
-                    "code": f"required_question:{question.id}",
-                }
+                {"path": "answers", "code": f"required_question:{question.id}"}
             )
     if problems:
         raise _invalid_answers(problems)
@@ -129,6 +154,12 @@ def _begin_write_transaction(db: Session) -> None:
         db.rollback()
     if db.get_bind().dialect.name == "sqlite":
         db.execute(text("BEGIN IMMEDIATE"))
+
+
+def _storage_key(version_id: str | None, idempotency_key: str) -> str:
+    """Keep the old table schema while making keys independent per version."""
+    scope = version_id or "legacy"
+    return f"{scope}:{hashlib.sha256(idempotency_key.encode()).hexdigest()}"
 
 
 def _replay_submission(
@@ -170,26 +201,24 @@ def create_submission(
     idempotency_key: str,
     payload: SubmissionCreateRequest,
 ) -> tuple[dict[str, Any], bool]:
-    # Validate before taking the writer lock, then repeat the read after locking.
-    # Published forms are immutable through the API, but the second read keeps the
-    # idempotency decision tied to the transaction that writes the submission.
-    form = _published_form(db, slug)
-    _validate_answers(form, payload)
+    form, version, questions = _published_form(db, slug)
+    _validate_answers(questions, payload)
     request_hash = _request_hash(payload)
 
     _begin_write_transaction(db)
-    form = _published_form(db, slug)
-    answers_by_question = _validate_answers(form, payload)
+    form, version, questions = _published_form(db, slug)
+    answers_by_question = _validate_answers(questions, payload)
+    storage_key = _storage_key(version.id if version else None, idempotency_key)
 
     cutoff = (datetime.now(UTC) - timedelta(hours=IDEMPOTENCY_TTL_HOURS)).strftime(
         "%Y-%m-%dT%H:%M:%S.%fZ"
     )
-    existing = db.get(SubmissionIdempotency, (form.id, idempotency_key))
+    existing = db.get(SubmissionIdempotency, (form.id, storage_key))
     if existing is not None and existing.created_at < cutoff:
         db.execute(
             delete(SubmissionIdempotency).where(
                 SubmissionIdempotency.form_id == form.id,
-                SubmissionIdempotency.idempotency_key == idempotency_key,
+                SubmissionIdempotency.idempotency_key == storage_key,
             )
         )
         existing = None
@@ -201,7 +230,7 @@ def create_submission(
         sqlite_insert(SubmissionIdempotency)
         .values(
             form_id=form.id,
-            idempotency_key=idempotency_key,
+            idempotency_key=storage_key,
             request_hash=request_hash,
             submission_id=None,
             response_status=201,
@@ -214,8 +243,8 @@ def create_submission(
             ]
         )
     )
-    if inserted.rowcount != 1:
-        existing = db.get(SubmissionIdempotency, (form.id, idempotency_key))
+    if getattr(inserted, "rowcount", 0) != 1:
+        existing = db.get(SubmissionIdempotency, (form.id, storage_key))
         if existing is None:
             raise HTTPException(
                 status_code=503,
@@ -226,7 +255,10 @@ def create_submission(
             )
         return _replay_submission(db, existing, request_hash)
 
-    submission = Submission(form_id=form.id)
+    submission = Submission(
+        form_id=form.id,
+        form_version_id=version.id if version else None,
+    )
     db.add(submission)
     db.flush()
     for question_id, answer_payload in answers_by_question.items():
@@ -234,6 +266,7 @@ def create_submission(
             id=str(uuid4()),
             submission_id=submission.id,
             form_id=form.id,
+            form_version_id=version.id if version else None,
             question_id=question_id,
             text_value=answer_payload.text_value,
             rating_value=answer_payload.rating_value,
@@ -254,7 +287,7 @@ def create_submission(
         update(SubmissionIdempotency)
         .where(
             SubmissionIdempotency.form_id == form.id,
-            SubmissionIdempotency.idempotency_key == idempotency_key,
+            SubmissionIdempotency.idempotency_key == storage_key,
         )
         .values(submission_id=submission.id)
     )
@@ -267,15 +300,15 @@ def list_submissions(
     form_id: str,
     limit: int,
     offset: int,
+    version_id: str | None = None,
 ) -> dict[str, Any]:
-    total = db.scalar(
-        select(func.count())
-        .select_from(Submission)
-        .where(Submission.form_id == form_id)
-    )
+    where = [Submission.form_id == form_id]
+    if version_id is not None:
+        where.append(Submission.form_version_id == version_id)
+    total = db.scalar(select(func.count()).select_from(Submission).where(*where))
     submissions = db.scalars(
         select(Submission)
-        .where(Submission.form_id == form_id)
+        .where(*where)
         .order_by(Submission.submitted_at.desc(), Submission.id.desc())
         .limit(limit)
         .offset(offset)
@@ -289,6 +322,26 @@ def list_submissions(
         "limit": limit,
         "offset": offset,
     }
+
+
+def _version_questions(
+    db: Session, form_id: str, version_id: str | None
+) -> list[Question]:
+    if version_id is None:
+        return list(
+            db.scalars(
+                select(Question)
+                .where(Question.form_id == form_id, Question.version_id.is_(None))
+                .options(selectinload(Question.options))
+            ).all()
+        )
+    return list(
+        db.scalars(
+            select(Question)
+            .where(Question.form_id == form_id, Question.version_id == version_id)
+            .options(selectinload(Question.options))
+        ).all()
+    )
 
 
 def get_submission(
@@ -308,11 +361,7 @@ def get_submission(
             detail={"code": "submission_not_found", "message": "Анкета не найдена"},
         )
 
-    questions = db.scalars(
-        select(Question)
-        .where(Question.form_id == form_id)
-        .options(selectinload(Question.options))
-    ).all()
+    questions = _version_questions(db, form_id, submission.form_version_id)
     question_by_id = {question.id: question for question in questions}
     answers = db.scalars(
         select(Answer).where(Answer.submission_id == submission.id)
@@ -327,7 +376,9 @@ def get_submission(
 
     answer_data = []
     for answer in answers:
-        question = question_by_id[answer.question_id]
+        question = question_by_id.get(answer.question_id)
+        if question is None:
+            continue
         selected_ids = set(option_ids_by_answer.get(answer.id, []))
         answer_data.append(
             {
@@ -343,9 +394,12 @@ def get_submission(
                     )
                     if option.id in selected_ids
                 ],
+                "position": question.position,
             }
         )
-    answer_data.sort(key=lambda item: question_by_id[item["question_id"]].position)
+    answer_data.sort(key=lambda item: item["position"])
+    for item in answer_data:
+        item.pop("position", None)
     return {
         "id": submission.id,
         "submitted_at": submission.submitted_at,

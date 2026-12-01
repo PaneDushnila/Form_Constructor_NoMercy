@@ -34,9 +34,11 @@ PRAGMA busy_timeout = 5000;
 ```mermaid
 erDiagram
     AUTHORS ||--o{ FORMS : owns
-    FORMS ||--o{ QUESTIONS : contains
+    FORMS ||--o{ FORM_VERSIONS : snapshots
+    FORM_VERSIONS ||--o{ QUESTIONS : contains
+    FORMS ||--o{ QUESTIONS : legacy_draft
     QUESTIONS ||--o{ QUESTION_OPTIONS : offers
-    FORMS ||--o{ SUBMISSIONS : receives
+    FORM_VERSIONS ||--o{ SUBMISSIONS : receives
     SUBMISSIONS ||--o{ ANSWERS : contains
     QUESTIONS ||--o{ ANSWERS : answered_by
     ANSWERS ||--o{ ANSWER_OPTIONS : selects
@@ -72,12 +74,14 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 | `owner_id` | `VARCHAR(36)` | нет | FK → `authors.id`, `RESTRICT`. |
 | `title` | `TEXT` | нет | Название; длина и непустота при публикации контролируются API. |
 | `description` | `TEXT` | нет | Пустая строка допустима. |
-| `status` | `VARCHAR(9)` | нет | Только `draft` или `published`. |
+| `status` | `VARCHAR(9)` | нет | Только `draft` или `published`; архив определяется `archived_at`, чтобы сохранить совместимость старых данных. |
+| `collection_status` | `VARCHAR(6)` | нет | `open` или `closed`; архивирование автоматически устанавливает `closed`. |
 | `revision` | `INTEGER` | нет | Целое значение `>= 1`; optimistic locking API. |
 | `slug` | `VARCHAR(128)` | да | UQ; `NULL` у черновика. |
 | `created_at` | `VARCHAR(27)` | нет | Время создания. |
 | `updated_at` | `VARCHAR(27)` | нет | Время последнего изменения. |
-| `published_at` | `VARCHAR(27)` | да | Время публикации; `NULL` у черновика. |
+| `published_at` | `VARCHAR(27)` | да | Время первой публикации; `NULL` у черновика. |
+| `archived_at` | `VARCHAR(27)` | да | Время архивирования; архивная форма недоступна публично, результаты не удаляются. |
 
 `ck_forms_publication_state` не допускает рассогласованные состояния:
 
@@ -86,24 +90,38 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 
 База не проверяет полноту содержимого формы: наличие вопросов, непустые заголовки и варианты остаются бизнес-правилами сервиса.
 
-### 3.3. `questions`
+### 3.3. `form_versions`
+
+Каждая публикация получает строку в `form_versions`. Версия со `state=published` не редактируется; до публикации следующей версии существует не более одного рабочего draft, содержащего копию вопросов и вариантов.
+
+| Колонка | Тип | NULL | Ограничения и смысл |
+| --- | --- | --- | --- |
+| `id` | `VARCHAR(36)` | нет | PK версии. |
+| `form_id` | `VARCHAR(36)` | нет | FK → `forms.id`, `RESTRICT`. |
+| `version_number` | `INTEGER` | нет | Номер публикации, уникален внутри формы. |
+| `state` | `VARCHAR(9)` | нет | `draft` или `published`. |
+| `title`, `description` | `TEXT` | нет | Неизменяемый snapshot метаданных версии. |
+| `created_at`, `published_at` | `VARCHAR(27)` | `published_at` да | Времена создания и публикации. |
+
+### 3.4. `questions`
 
 Модель: [`app/db/models/forms.py`](app/db/models/forms.py).
 
 | Колонка | Тип | NULL | Ограничения и смысл |
 | --- | --- | --- | --- |
 | `id` | `VARCHAR(36)` | нет | PK; также участвует в UQ `(id, form_id)`. |
-| `form_id` | `VARCHAR(36)` | нет | FK → `forms.id`, `RESTRICT`. |
+| `form_id` | `VARCHAR(36)` | нет | FK → `forms.id`, `RESTRICT`; сохраняется для защиты принадлежности. |
+| `version_id` | `VARCHAR(36)` | да | FK → `form_versions.id`, `RESTRICT`; `NULL` только у legacy draft. |
 | `type` | `VARCHAR(16)` | нет | `text`, `single_choice`, `multiple_choice`, `rating`. |
 | `title` | `TEXT` | нет | Заголовок вопроса. |
 | `required` | `INTEGER` | нет | Только `0` или `1`. |
-| `position` | `INTEGER` | нет | Целое `>= 0`, UQ вместе с `form_id`. |
+| `position` | `INTEGER` | нет | Целое `>= 0`, уникально внутри `version_id`; для legacy draft — внутри `form_id`. |
 | `rating_min` | `INTEGER` | да | Только для `rating`, целое `>= 0`. |
 | `rating_max` | `INTEGER` | да | Только для `rating`, целое `<= 10`. |
 
 Для `rating` одновременно выполняется `0 <= rating_min < rating_max <= 10`. Для остальных типов обе границы должны быть `NULL`. Это ограничение усилено миграцией [`0002_strengthen_rating_bounds.py`](migrations/versions/0002_strengthen_rating_bounds.py); оно теперь совпадает с Pydantic/API-контрактом.
 
-### 3.4. `question_options`
+### 3.5. `question_options`
 
 Модель: [`app/db/models/forms.py`](app/db/models/forms.py).
 
@@ -116,7 +134,7 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 
 Варианты черновика удаляются вместе с вопросом на уровне БД. ORM дополнительно использует `delete-orphan`.
 
-### 3.5. `submissions`
+### 3.6. `submissions`
 
 Модель: [`app/db/models/responses.py`](app/db/models/responses.py).
 
@@ -124,11 +142,12 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 | --- | --- | --- | --- |
 | `id` | `VARCHAR(36)` | нет | PK; также UQ `(id, form_id)`. |
 | `form_id` | `VARCHAR(36)` | нет | FK → `forms.id`, `RESTRICT`. |
+| `form_version_id` | `VARCHAR(36)` | да | FK → `form_versions.id`, `RESTRICT`; версия, по которой отвечал респондент. |
 | `submitted_at` | `VARCHAR(27)` | нет | UTC-время отправки. |
 
-Анкета создаётся только публичным сервисом для опубликованной формы. Удаление формы с анкетами запрещено, чтобы не разрушать историю результатов.
+Анкета создаётся только публичным сервисом для открытой опубликованной версии формы. Историческая версия и её вопросы не меняются при следующей публикации; физическое удаление формы выполняется только авторским `DELETE` и удаляет весь граф результатов.
 
-### 3.6. `answers`
+### 3.7. `answers`
 
 Модель: [`app/db/models/responses.py`](app/db/models/responses.py).
 
@@ -137,6 +156,7 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 | `id` | `VARCHAR(36)` | нет | PK; также UQ `(id, question_id)`. |
 | `submission_id` | `VARCHAR(36)` | нет | Составной FK с `form_id` → `submissions(id, form_id)`. |
 | `form_id` | `VARCHAR(36)` | нет | Дублируется для защиты принадлежности форме. |
+| `form_version_id` | `VARCHAR(36)` | да | FK → `form_versions.id`; дублирует версию анкеты для быстрых выборок. |
 | `question_id` | `VARCHAR(36)` | нет | Составной FK с `form_id` → `questions(id, form_id)`. |
 | `text_value` | `TEXT` | да | Текстовое значение. |
 | `rating_value` | `INTEGER` | да | Целое значение рейтинга. |
@@ -145,7 +165,7 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 
 `UQ(submission_id, question_id)` допускает не более одного ответа на вопрос в одной анкете.
 
-### 3.7. `answer_options`
+### 3.8. `answer_options`
 
 Модель: [`app/db/models/responses.py`](app/db/models/responses.py).
 
@@ -157,7 +177,7 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 
 Составные FK не позволяют выбрать вариант другого вопроса или формы. `RESTRICT` защищает уже сохранённую историю при попытке удалить вариант.
 
-### 3.8. `submission_idempotency`
+### 3.9. `submission_idempotency`
 
 Модель: [`app/db/models/responses.py`](app/db/models/responses.py).
 
@@ -197,7 +217,7 @@ SQLite требует, чтобы составной FK ссылался на PK
 
 - владелец формы и optimistic `revision`;
 - публикация только готовой формы;
-- невозможность редактирования опубликованной формы;
+- невозможность изменения опубликованной версии; создание и публикация следующей версии; закрытие/повторное открытие и архивирование;
 - соответствие значения типу вопроса;
 - обязательные вопросы;
 - непустой текст и уникальные варианты после `trim`;
@@ -256,6 +276,7 @@ SQLite требует, чтобы составной FK ссылался на PK
 
 1. `0001_initial_schema` — все таблицы, FK, CHECK, UQ и индексы.
 2. `0002_strengthen_rating_bounds` — пересборка SQLite-таблицы `questions` и замена проверки рейтинга на `0 <= min < max <= 10`.
+3. `0003_form_lifecycle_and_versions` — состояние сбора, архивирование, `form_versions`, привязка вопросов и ответов к версии, backfill существующих форм в v1 и индексы version-aware запросов.
 
 Ограничения SQLite часто требуют `batch_alter_table(..., recreate="always")`; миграцию нужно проверять на копии данных. Не изменяйте уже применённый файл миграции — создавайте новую ревизию.
 
@@ -281,7 +302,7 @@ python -m pytest backend/tests/test_migrations.py backend/tests/test_form_constr
 - `WAL` не заменяет короткие транзакции.
 - При нескольких инстансах API, общей сетевой БД или высокой конкуренции следует перейти на PostgreSQL; `BEGIN IMMEDIATE` и in-memory rate limit не являются межсерверным решением.
 - Для production нужны резервные копии через SQLite Backup API или внешний backup-процесс.
-- Политика удаления персональных ответов и retention в MVP не реализована.
+- Автоматический retention не реализован; авторский `DELETE /forms/{id}` является явной безвозвратной операцией и удаляет форму вместе со всеми версиями, анкетами, ответами, вариантами и idempotency-записями.
 
 ### Частые проблемы
 

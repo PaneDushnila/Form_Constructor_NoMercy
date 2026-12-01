@@ -11,6 +11,7 @@ def test_upgrade_creates_schema(db_engine: Engine, migration_config: Config) -> 
         "alembic_version",
         "authors",
         "forms",
+        "form_versions",
         "questions",
         "question_options",
         "submissions",
@@ -31,7 +32,21 @@ def test_upgrade_creates_schema(db_engine: Engine, migration_config: Config) -> 
             ("submitted_at", 1),
             ("id", 1),
         ],
+        "ix_submissions_version_submitted_at_id": [
+            ("form_version_id", 0),
+            ("submitted_at", 1),
+            ("id", 1),
+        ],
+        "ix_questions_version_position": [
+            ("version_id", 0),
+            ("position", 0),
+        ],
+        "ix_form_versions_form_version": [
+            ("form_id", 0),
+            ("version_number", 0),
+        ],
         "ix_answers_question_id": [("question_id", 0)],
+        "ix_answers_form_version_id": [("form_version_id", 0)],
         "ix_answer_options_option_id": [("option_id", 0)],
         "ix_submission_idempotency_created_at": [("created_at", 0)],
     }

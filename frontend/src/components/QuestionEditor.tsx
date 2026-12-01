@@ -124,7 +124,10 @@ export default function QuestionEditor({
         <div className="options-editor">
           {question.options.map((option, optionIndex) => (
             <div className="option-row" key={option.id}>
-              <span aria-hidden="true">•</span>
+              <span
+                className={`option-marker ${question.type === 'single_choice' ? 'radio-marker' : 'checkbox-marker'}`}
+                aria-hidden="true"
+              />
               <input
                 value={option.label}
                 maxLength={200}

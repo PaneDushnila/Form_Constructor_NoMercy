@@ -67,9 +67,7 @@ class FormUpdateRequest(APIModel):
             raise ValueError("question ids must be unique")
 
         option_ids = [
-            option.id
-            for question in self.questions
-            for option in question.options
+            option.id for question in self.questions for option in question.options
         ]
         if len(option_ids) != len(set(option_ids)):
             raise ValueError("option ids must be unique across the form")
@@ -78,6 +76,10 @@ class FormUpdateRequest(APIModel):
 
 class PublishRequest(APIModel):
     revision: StrictInt = Field(ge=1)
+
+
+class CollectionStatusRequest(APIModel):
+    status: Literal["open", "closed"]
 
 
 class QuestionOptionResponse(APIModel):
@@ -100,24 +102,33 @@ class FormResponse(APIModel):
     id: UUID
     title: str
     description: str
-    status: Literal["draft", "published"]
+    status: Literal["draft", "published", "archived"]
+    collection_status: Literal["open", "closed"]
     revision: int
     slug: str | None
     public_path: str | None
     created_at: str
     updated_at: str
     published_at: str | None
+    archived_at: str | None
+    published_version: int | None
+    draft_version: int | None
+    editing_version_id: UUID | None
     questions: list[QuestionResponse]
 
 
 class FormListItem(APIModel):
     id: UUID
     title: str
-    status: Literal["draft", "published"]
+    status: Literal["draft", "published", "archived"]
+    collection_status: Literal["open", "closed"]
     revision: int
     created_at: str
     updated_at: str
     published_at: str | None
+    archived_at: str | None
+    published_version: int | None
+    draft_version: int | None
     public_path: str | None
 
 
@@ -131,7 +142,25 @@ class FormListResponse(APIModel):
 class PublishResponse(APIModel):
     id: UUID
     status: Literal["published"]
+    collection_status: Literal["open", "closed"]
     revision: int
+    version_number: int
     slug: str
     public_path: str
     published_at: str
+
+
+class FormVersionResponse(APIModel):
+    id: UUID
+    form_id: UUID
+    version_number: int
+    state: Literal["draft", "published"]
+    title: str
+    description: str
+    created_at: str
+    published_at: str | None
+    questions: list[QuestionResponse]
+
+
+class FormVersionListResponse(APIModel):
+    items: list[FormVersionResponse]

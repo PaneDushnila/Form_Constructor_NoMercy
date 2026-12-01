@@ -4,6 +4,7 @@ import type {
   Form,
   FormListResponse,
   FormUpdateRequest,
+  FormVersionListResponse,
   PublishResponse,
   PublicForm,
   Question,
@@ -84,6 +85,7 @@ async function request<T>(
       errorDetails(body?.error?.details),
     )
   }
+  if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
 }
 
@@ -110,6 +112,15 @@ export function safePublicPath(path: string | null): string | null {
     return /^\/f\/[A-Za-z0-9_-]+$/.test(url.pathname) ? url.pathname : null
   } catch {
     return null
+  }
+}
+
+function updatePayload(form: Form, questions: Question[]): FormUpdateRequest {
+  return {
+    revision: form.revision,
+    title: form.title,
+    description: form.description,
+    questions: questions.map(({ position: _position, ...question }) => question),
   }
 }
 
@@ -146,24 +157,62 @@ export const api = {
     throw new Error('Не удалось загрузить форму')
   },
 
-  updateForm: (form: Form, questions: Question[]) => {
-    const payload: FormUpdateRequest = {
-      revision: form.revision,
-      title: form.title,
-      description: form.description,
-      questions: questions.map(({ position: _position, ...question }) => question),
-    }
-    return request<Form>(`/forms/${encodeURIComponent(form.id)}`, {
+  updateForm: (form: Form, questions: Question[]) =>
+    request<Form>(`/forms/${encodeURIComponent(form.id)}`, {
       method: 'PUT',
-      body: JSON.stringify(payload),
-    })
-  },
+      body: JSON.stringify(updatePayload(form, questions)),
+    }),
+
+  createVersionDraft: (id: string) =>
+    request<Form>(`/forms/${encodeURIComponent(id)}/versions/draft`, { method: 'POST' }),
+
+  updateVersion: (form: Form, versionId: string, questions: Question[]) =>
+    request<Form>(
+      `/forms/${encodeURIComponent(form.id)}/versions/${encodeURIComponent(versionId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(updatePayload(form, questions)),
+      },
+    ),
 
   publish: (id: string, revision: number) =>
     request<PublishResponse>(`/forms/${encodeURIComponent(id)}/publish`, {
       method: 'POST',
       body: JSON.stringify({ revision }),
     }),
+
+  publishVersion: (id: string, versionId: string, revision: number) =>
+    request<PublishResponse>(
+      `/forms/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/publish`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ revision }),
+      },
+    ),
+
+  versions: (id: string, signal?: AbortSignal) =>
+    request<FormVersionListResponse>(`/forms/${encodeURIComponent(id)}/versions`, { signal }),
+
+  setCollectionStatus: (id: string, status: 'open' | 'closed') =>
+    request<Form>(`/forms/${encodeURIComponent(id)}/collection`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
+  closeCollection: (id: string) =>
+    request<Form>(`/forms/${encodeURIComponent(id)}/close`, { method: 'POST' }),
+
+  reopenCollection: (id: string) =>
+    request<Form>(`/forms/${encodeURIComponent(id)}/reopen`, { method: 'POST' }),
+
+  archiveForm: (id: string) =>
+    request<Form>(`/forms/${encodeURIComponent(id)}/archive`, { method: 'POST' }),
+
+  restoreForm: (id: string) =>
+    request<Form>(`/forms/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
+
+  deleteForm: (id: string) =>
+    request<void>(`/forms/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   getPublicForm: (slug: string, signal?: AbortSignal) =>
     request<PublicForm>(`/public/forms/${encodeURIComponent(slug)}`, { signal }, 'omit'),
@@ -180,21 +229,35 @@ export const api = {
       'omit',
     ),
 
-  summary: (id: string, signal?: AbortSignal) =>
-    request<Summary>(`/forms/${encodeURIComponent(id)}/results/summary`, { signal }),
-
-  submissions: (
-    id: string,
-    { limit = 20, offset = 0, signal }: { limit?: number; offset?: number; signal?: AbortSignal } = {},
-  ) =>
-    request<SubmissionListResponse>(
-      `/forms/${encodeURIComponent(id)}/submissions?limit=${limit}&offset=${offset}`,
+  summary: (id: string, versionId?: string, signal?: AbortSignal) =>
+    request<Summary>(
+      versionId
+        ? `/forms/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/results/summary`
+        : `/forms/${encodeURIComponent(id)}/results/summary`,
       { signal },
     ),
 
-  submission: (id: string, submissionId: string, signal?: AbortSignal) =>
+  submissions: (
+    id: string,
+    {
+      versionId,
+      limit = 20,
+      offset = 0,
+      signal,
+    }: { versionId?: string; limit?: number; offset?: number; signal?: AbortSignal } = {},
+  ) =>
+    request<SubmissionListResponse>(
+      versionId
+        ? `/forms/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/submissions?limit=${limit}&offset=${offset}`
+        : `/forms/${encodeURIComponent(id)}/submissions?limit=${limit}&offset=${offset}`,
+      { signal },
+    ),
+
+  submission: (id: string, submissionId: string, versionId?: string, signal?: AbortSignal) =>
     request<SubmissionDetail>(
-      `/forms/${encodeURIComponent(id)}/submissions/${encodeURIComponent(submissionId)}`,
+      versionId
+        ? `/forms/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/submissions/${encodeURIComponent(submissionId)}`
+        : `/forms/${encodeURIComponent(id)}/submissions/${encodeURIComponent(submissionId)}`,
       { signal },
     ),
 }

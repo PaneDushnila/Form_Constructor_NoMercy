@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, ApiError, formatApiError, safePublicPath } from '../api/client'
 import type { Form, Question, QuestionType } from '../api/types'
 import { ErrorState, Loading } from '../components/AsyncState'
@@ -57,8 +57,16 @@ function publishProblems(form: Form, questions: Question[]): string[] {
   return problems
 }
 
+function statusText(form: Form): string {
+  if (form.status === 'archived') return 'В архиве'
+  if (form.status === 'draft') return 'Черновик'
+  if (form.editing_version_id) return `Редактируется v${form.draft_version}`
+  return form.collection_status === 'open' ? 'Сбор открыт' : 'Сбор закрыт'
+}
+
 export default function Editor() {
   const { formId } = useParams()
+  const navigate = useNavigate()
   const [form, setForm] = useState<Form | null>(null)
   const [questions, setQuestions] = useState<Question[]>([])
   const [loading, setLoading] = useState(true)
@@ -96,12 +104,16 @@ export default function Editor() {
   }, [formId, reloadToken])
 
   async function save() {
-    if (!form || form.status === 'published') return
+    if (!form || form.status === 'archived' || (form.status === 'published' && !form.editing_version_id)) {
+      return
+    }
     setSaving(true)
     setMessage('')
     setError('')
     try {
-      const updated = await api.updateForm(form, questions)
+      const updated = form.editing_version_id
+        ? await api.updateVersion(form, form.editing_version_id, questions)
+        : await api.updateForm(form, questions)
       setForm(updated)
       setQuestions(updated.questions)
       setMessage('Сохранено')
@@ -117,7 +129,9 @@ export default function Editor() {
   }
 
   async function publish() {
-    if (!form || form.status === 'published') return
+    if (!form || form.status === 'archived') return
+    const canPublish = form.status === 'draft' || Boolean(form.editing_version_id)
+    if (!canPublish) return
     const problems = publishProblems(form, questions)
     if (problems.length) {
       setMessage(problems.join('. '))
@@ -127,15 +141,20 @@ export default function Editor() {
     setSaving(true)
     setMessage('')
     setError('')
+    const versionId = form.editing_version_id
     try {
-      const updated = await api.updateForm(form, questions)
+      const updated = versionId
+        ? await api.updateVersion(form, versionId, questions)
+        : await api.updateForm(form, questions)
       setForm(updated)
       setQuestions(updated.questions)
       let result: Awaited<ReturnType<typeof api.publish>> | undefined
       for (const retryDelay of [0, 150, 350]) {
         if (retryDelay) await delay(retryDelay)
         try {
-          result = await api.publish(updated.id, updated.revision)
+          result = versionId
+            ? await api.publishVersion(updated.id, versionId, updated.revision)
+            : await api.publish(updated.id, updated.revision)
           break
         } catch (errorValue) {
           if (
@@ -151,13 +170,17 @@ export default function Editor() {
       setForm({
         ...updated,
         status: 'published',
+        collection_status: result.collection_status,
         slug: result.slug,
         public_path: result.public_path,
         revision: result.revision,
         published_at: result.published_at,
         updated_at: result.published_at,
+        published_version: result.version_number,
+        draft_version: null,
+        editing_version_id: null,
       })
-      setMessage('Форма опубликована')
+      setMessage(versionId ? 'Новая версия опубликована' : 'Форма опубликована')
     } catch (errorValue) {
       if (errorValue instanceof ApiError && errorValue.code === 'revision_conflict' && form) {
         try {
@@ -176,6 +199,82 @@ export default function Editor() {
     }
   }
 
+  async function createVersion() {
+    if (!form || form.status !== 'published' || form.editing_version_id) return
+    setSaving(true)
+    setMessage('')
+    try {
+      const updated = await api.createVersionDraft(form.id)
+      setForm(updated)
+      setQuestions(updated.questions)
+      setMessage(`Создана новая версия v${updated.draft_version}`)
+    } catch (errorValue) {
+      setMessage(formatApiError(errorValue))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function changeCollection() {
+    if (!form || form.status !== 'published') return
+    setSaving(true)
+    setMessage('')
+    try {
+      const updated =
+        form.collection_status === 'open'
+          ? await api.closeCollection(form.id)
+          : await api.reopenCollection(form.id)
+      setForm(updated)
+      setMessage(updated.collection_status === 'open' ? 'Сбор снова открыт' : 'Сбор ответов закрыт')
+    } catch (errorValue) {
+      setMessage(formatApiError(errorValue))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function archive() {
+    if (!form) return
+    setSaving(true)
+    try {
+      const updated = await api.archiveForm(form.id)
+      setForm(updated)
+      setQuestions(updated.questions)
+      setMessage('Форма отправлена в архив')
+    } catch (errorValue) {
+      setMessage(formatApiError(errorValue))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function restore() {
+    if (!form) return
+    setSaving(true)
+    try {
+      const updated = await api.restoreForm(form.id)
+      setForm(updated)
+      setQuestions(updated.questions)
+      setMessage('Форма восстановлена; сбор остаётся закрытым до повторного открытия')
+    } catch (errorValue) {
+      setMessage(formatApiError(errorValue))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function remove() {
+    if (!form || !window.confirm('Удалить форму и все её результаты без возможности восстановления?')) return
+    setSaving(true)
+    try {
+      await api.deleteForm(form.id)
+      navigate('/forms')
+    } catch (errorValue) {
+      setMessage(formatApiError(errorValue))
+      setSaving(false)
+    }
+  }
+
   if (loading) return <main className="page"><Loading /></main>
   if (error || !form) {
     return (
@@ -188,8 +287,9 @@ export default function Editor() {
     )
   }
 
-  const readOnly = form.status === 'published'
-  const publicPath = safePublicPath(form.public_path)
+  const readOnly = form.status === 'archived' || (form.status === 'published' && !form.editing_version_id)
+  const canEdit = !readOnly
+  const publicPath = form.status === 'published' ? safePublicPath(form.public_path) : null
 
   function updateQuestion(question: Question) {
     setQuestions(current => current.map(item => (item.id === question.id ? question : item)))
@@ -224,21 +324,43 @@ export default function Editor() {
       <div className="editor-toolbar">
         <Link className="back-link" to="/forms">← Все формы</Link>
         <div className="toolbar-actions">
-          {readOnly && (
+          {form.status !== 'draft' && (
             <Link className="button secondary" to={`/forms/${form.id}/results`}>
               Результаты
             </Link>
           )}
-          {!readOnly && (
+          {form.status === 'published' && !form.editing_version_id && (
+            <button className="button secondary" type="button" onClick={createVersion} disabled={saving}>
+              Редактировать новую версию
+            </button>
+          )}
+          {canEdit && (
             <button className="button secondary" type="button" onClick={save} disabled={saving}>
               Сохранить
             </button>
           )}
-          {!readOnly && (
+          {canEdit && (
             <button className="button primary" type="button" onClick={publish} disabled={saving}>
-              {saving ? 'Сохранение…' : 'Опубликовать ↗'}
+              {saving ? 'Сохранение…' : form.status === 'draft' ? 'Опубликовать ↗' : 'Опубликовать версию ↗'}
             </button>
           )}
+          {form.status === 'published' && !form.editing_version_id && (
+            <button className="button secondary" type="button" onClick={changeCollection} disabled={saving}>
+              {form.collection_status === 'open' ? 'Закрыть сбор' : 'Открыть сбор'}
+            </button>
+          )}
+          {form.status === 'archived' ? (
+            <button className="button secondary" type="button" onClick={restore} disabled={saving}>
+              Восстановить
+            </button>
+          ) : (
+            <button className="button secondary" type="button" onClick={archive} disabled={saving}>
+              Архивировать
+            </button>
+          )}
+          <button className="button danger" type="button" onClick={remove} disabled={saving}>
+            Удалить
+          </button>
           {message && <span className="save-message">{message}</span>}
         </div>
       </div>
@@ -246,9 +368,12 @@ export default function Editor() {
       <div className="editor-layout">
         <section className="editor-main">
           <div className="editor-intro">
-            <span className={readOnly ? 'status published' : 'status draft'}>
-              {readOnly ? 'Опубликована' : 'Черновик'}
+            <span className={`status ${form.status} ${form.collection_status}`}>
+              {statusText(form)}
             </span>
+            {form.editing_version_id && (
+              <p className="version-note">Изменения попадут в опубликованную версию только после публикации.</p>
+            )}
             <input
               className="form-title"
               value={form.title}
@@ -287,7 +412,7 @@ export default function Editor() {
               canMoveDown={index < questions.length - 1}
             />
           ))}
-          {!readOnly && (
+          {canEdit && (
             <button
               className="add-question"
               type="button"
@@ -301,11 +426,13 @@ export default function Editor() {
 
         <aside className="editor-aside">
           <div className="side-card">
-            <p className="eyebrow">Подсказка</p>
-            <h3>Сначала задайте цель</h3>
-            <p className="muted">Короткая форма с понятными вопросами обычно собирает больше ответов.</p>
+            <p className="eyebrow">Версии и ответы</p>
+            <h3>{form.published_version ? `Опубликована версия v${form.published_version}` : 'Первая публикация'}</h3>
+            <p className="muted">
+              Опубликованные версии неизменяемы. Новая версия сохраняет историю ответов предыдущих версий.
+            </p>
           </div>
-          {readOnly && publicPath && (
+          {publicPath && (
             <div className="side-card link-card">
               <p className="eyebrow">Публичная ссылка</p>
               <code>{window.location.origin}{publicPath}</code>

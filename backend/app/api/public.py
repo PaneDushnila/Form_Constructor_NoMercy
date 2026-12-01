@@ -22,6 +22,7 @@ router = APIRouter(
 @router.get(
     "/forms/{slug}",
     response_model=PublicFormResponse,
+    response_model_exclude_none=True,
     dependencies=[Depends(limit_public_get)],
 )
 def get_public_form_endpoint(

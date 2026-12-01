@@ -17,11 +17,11 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from ..base import Base, new_uuid, utc_now
 
 if TYPE_CHECKING:
-    from .forms import Form
+    from .forms import Form, FormVersion
 
 
 class Submission(Base):
-    """One completed response submitted for a form."""
+    """One completed response submitted for one published form version."""
 
     __tablename__ = "submissions"
     __table_args__ = (UniqueConstraint("id", "form_id", name="uq_submissions_id_form"),)
@@ -32,11 +32,17 @@ class Submission(Base):
         ForeignKey("forms.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    form_version_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("form_versions.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
     submitted_at: Mapped[str] = mapped_column(
         String(27), nullable=False, default=utc_now
     )
 
     form: Mapped[Form] = relationship(back_populates="submissions")
+    form_version: Mapped[FormVersion | None] = relationship()
 
 
 class Answer(Base):
@@ -64,6 +70,12 @@ class Answer(Base):
             name="fk_answers_question_form",
             ondelete="RESTRICT",
         ),
+        ForeignKeyConstraint(
+            ["form_version_id"],
+            ["form_versions.id"],
+            name="fk_answers_form_version_id_form_versions",
+            ondelete="RESTRICT",
+        ),
         UniqueConstraint(
             "submission_id", "question_id", name="uq_answers_submission_question"
         ),
@@ -73,6 +85,7 @@ class Answer(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     submission_id: Mapped[str] = mapped_column(String(36), nullable=False)
     form_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    form_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     question_id: Mapped[str] = mapped_column(String(36), nullable=False)
     text_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     rating_value: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -134,13 +147,20 @@ class SubmissionIdempotency(Base):
     created_at: Mapped[str] = mapped_column(String(27), nullable=False, default=utc_now)
 
 
-# Keep result queries efficient by question and selected option.
+# Keep result queries efficient by version, question and selected option.
 Index(
     "ix_submissions_form_submitted_at_id",
     Submission.form_id,
     Submission.submitted_at.desc(),
     Submission.id.desc(),
 )
+Index(
+    "ix_submissions_version_submitted_at_id",
+    Submission.form_version_id,
+    Submission.submitted_at.desc(),
+    Submission.id.desc(),
+)
 Index("ix_answers_question_id", Answer.question_id)
+Index("ix_answers_form_version_id", Answer.form_version_id)
 Index("ix_answer_options_option_id", AnswerOption.option_id)
 Index("ix_submission_idempotency_created_at", SubmissionIdempotency.created_at)

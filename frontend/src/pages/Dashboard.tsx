@@ -12,6 +12,12 @@ const date = (value: string) =>
     year: 'numeric',
   }).format(new Date(value))
 
+function statusLabel(form: FormListItem): string {
+  if (form.status === 'archived') return 'В архиве'
+  if (form.status === 'draft') return 'Черновик'
+  return form.collection_status === 'open' ? 'Сбор открыт' : 'Сбор закрыт'
+}
+
 export default function Dashboard() {
   const [forms, setForms] = useState<FormListItem[]>([])
   const [total, setTotal] = useState(0)
@@ -19,6 +25,7 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [creating, setCreating] = useState(false)
+  const [action, setAction] = useState('')
   const [reloadToken, setReloadToken] = useState(0)
   const navigate = useNavigate()
 
@@ -55,6 +62,26 @@ export default function Dashboard() {
     }
   }
 
+  async function runAction(form: FormListItem, operation: () => Promise<unknown>) {
+    setAction(form.id)
+    setError('')
+    try {
+      await operation()
+      setReloadToken(token => token + 1)
+    } catch (errorValue) {
+      setError(formatApiError(errorValue))
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function remove(form: FormListItem) {
+    if (!window.confirm(`Удалить «${form.title || 'Без названия'}» и все ответы без возможности восстановления?`)) {
+      return
+    }
+    await runAction(form, () => api.deleteForm(form.id))
+  }
+
   const totalPages = Math.ceil(total / PAGE_SIZE)
 
   return (
@@ -70,13 +97,9 @@ export default function Dashboard() {
         </button>
       </div>
 
+      {error && <div className="inline-error page-error" role="alert">{error}</div>}
       {loading ? (
         <Loading />
-      ) : error ? (
-        <ErrorState
-          message={error}
-          onRetry={() => setReloadToken(token => token + 1)}
-        />
       ) : forms.length === 0 ? (
         <div className="empty-card">
           <div className="empty-icon">✦</div>
@@ -101,14 +124,16 @@ export default function Dashboard() {
           <div className="form-grid">
             {forms.map(form => {
               const editorPath = `/forms/${form.id}/edit`
-              const publicPath = safePublicPath(form.public_path)
+              const resultsPath = `/forms/${form.id}/results`
+              const publicPath = form.status === 'published' ? safePublicPath(form.public_path) : null
+              const busy = action === form.id
               return (
-                <div className="form-card" key={form.id}>
+                <article className="form-card" key={form.id}>
                   <div className="form-card-top">
-                    <span className={form.status === 'published' ? 'status published' : 'status draft'}>
-                      {form.status === 'published' ? 'Опубликована' : 'Черновик'}
+                    <span className={`status ${form.status} ${form.collection_status}`}>
+                      {statusLabel(form)}
                     </span>
-                    <Link className="card-arrow" to={editorPath} aria-label="Открыть редактор">
+                    <Link className="card-arrow" to={editorPath} aria-label="Открыть форму">
                       ↗
                     </Link>
                   </div>
@@ -117,23 +142,75 @@ export default function Dashboard() {
                   </Link>
                   <p className="muted">Изменена {date(form.updated_at)}</p>
                   <div className="form-card-footer">
-                    <span>Версия {form.revision}</span>
-                    {form.status === 'published' && publicPath ? (
-                      <a
-                        className="public-form-link"
-                        href={publicPath}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        Открыть форму ↗
-                      </a>
+                    <span>
+                      {form.published_version ? `Опубликована v${form.published_version}` : 'Не опубликована'}
+                    </span>
+                    {form.status !== 'draft' ? (
+                      <Link className="public-form-link" to={resultsPath}>
+                        Результаты →
+                      </Link>
                     ) : (
                       <Link className="public-form-link" to={editorPath}>
                         Открыть редактор →
                       </Link>
                     )}
                   </div>
-                </div>
+                  <div className="card-actions">
+                    {form.status === 'published' && (
+                      <button
+                        className="button compact secondary"
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          runAction(form, () =>
+                            form.collection_status === 'open'
+                              ? api.closeCollection(form.id)
+                              : api.reopenCollection(form.id),
+                          )
+                        }
+                      >
+                        {form.collection_status === 'open' ? 'Закрыть сбор' : 'Открыть сбор'}
+                      </button>
+                    )}
+                    {form.status === 'archived' ? (
+                      <button
+                        className="button compact secondary"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => runAction(form, () => api.restoreForm(form.id))}
+                      >
+                        Восстановить
+                      </button>
+                    ) : (
+                      <button
+                        className="button compact secondary"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => runAction(form, () => api.archiveForm(form.id))}
+                      >
+                        Архивировать
+                      </button>
+                    )}
+                    <button
+                      className="button compact danger"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => remove(form)}
+                    >
+                      Удалить
+                    </button>
+                  </div>
+                  {publicPath && (
+                    <a
+                      className="public-form-link card-public-link"
+                      href={publicPath}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Открыть публичную форму ↗
+                    </a>
+                  )}
+                </article>
               )
             })}
           </div>

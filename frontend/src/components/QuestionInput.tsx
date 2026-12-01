@@ -49,16 +49,24 @@ export default function QuestionInput({
     )
   }
 
+  const isSingleChoice = question.type === 'single_choice'
   const selected = Array.isArray(value) ? value : []
   return (
-    <div className="choice-list">
+    <div
+      className={`choice-list ${isSingleChoice ? 'single-choice-list' : 'multiple-choice-list'}`}
+      role={isSingleChoice ? 'radiogroup' : 'group'}
+      aria-label={question.title}
+    >
+      <p className="choice-mode-hint">
+        {isSingleChoice ? 'Выберите один вариант' : 'Можно выбрать несколько вариантов'}
+      </p>
       {question.options.map(option => {
         const isSelected =
           question.type === 'single_choice'
             ? value === option.id
             : selected.includes(option.id)
         return (
-          <label className="choice" key={option.id}>
+          <label className={`choice ${isSelected ? 'selected' : ''}`} key={option.id}>
             <input
               type={question.type === 'single_choice' ? 'radio' : 'checkbox'}
               name={question.id}
@@ -76,7 +84,8 @@ export default function QuestionInput({
                 )
               }}
             />
-            <span>{option.label}</span>
+            <span className="choice-control" aria-hidden="true" />
+            <span className="choice-label">{option.label}</span>
           </label>
         )
       })}

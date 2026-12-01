@@ -21,13 +21,21 @@ if TYPE_CHECKING:
 
 
 class Form(Base):
-    """Survey form with draft and published states."""
+    """Stable form identity and its lifecycle state.
+
+    Published content lives in :class:`FormVersion`.  The legacy ``questions``
+    relationship is kept for draft forms created before their first publication.
+    """
 
     __tablename__ = "forms"
     __table_args__ = (
         CheckConstraint(
             "status IN ('draft', 'published')",
             name="ck_forms_status",
+        ),
+        CheckConstraint(
+            "collection_status IN ('open', 'closed')",
+            name="ck_forms_collection_status",
         ),
         CheckConstraint(
             "revision >= 1 AND typeof(revision) = 'integer'",
@@ -49,6 +57,9 @@ class Form(Base):
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(9), nullable=False, default="draft")
+    collection_status: Mapped[str] = mapped_column(
+        String(6), nullable=False, default="open"
+    )
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     slug: Mapped[str | None] = mapped_column(String(128), nullable=True, unique=True)
     created_at: Mapped[str] = mapped_column(String(27), nullable=False, default=utc_now)
@@ -56,14 +67,57 @@ class Form(Base):
         String(27), nullable=False, default=utc_now, onupdate=utc_now
     )
     published_at: Mapped[str | None] = mapped_column(String(27), nullable=True)
+    archived_at: Mapped[str | None] = mapped_column(String(27), nullable=True)
 
     owner: Mapped[Author] = relationship(back_populates="forms")
     questions: Mapped[list[Question]] = relationship(back_populates="form")
+    versions: Mapped[list[FormVersion]] = relationship(
+        back_populates="form",
+        cascade="all, delete-orphan",
+    )
     submissions: Mapped[list[Submission]] = relationship(back_populates="form")
 
 
+class FormVersion(Base):
+    """Immutable published snapshot or the currently edited next snapshot."""
+
+    __tablename__ = "form_versions"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('draft', 'published')",
+            name="ck_form_versions_state",
+        ),
+        CheckConstraint(
+            "version_number >= 1 AND typeof(version_number) = 'integer'",
+            name="ck_form_versions_version_number",
+        ),
+        UniqueConstraint(
+            "form_id", "version_number", name="uq_form_versions_form_version"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    form_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("forms.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    state: Mapped[str] = mapped_column(String(9), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[str] = mapped_column(String(27), nullable=False, default=utc_now)
+    published_at: Mapped[str | None] = mapped_column(String(27), nullable=True)
+
+    form: Mapped[Form] = relationship(back_populates="versions")
+    questions: Mapped[list[Question]] = relationship(
+        back_populates="version",
+        cascade="all, delete-orphan",
+    )
+
+
 class Question(Base):
-    """Question belonging to a form and positioned within it."""
+    """Question belonging to a legacy draft or an immutable form version."""
 
     __tablename__ = "questions"
     __table_args__ = (
@@ -86,7 +140,9 @@ class Question(Base):
             "OR (type <> 'rating' AND rating_min IS NULL AND rating_max IS NULL)",
             name="ck_questions_rating_bounds",
         ),
-        UniqueConstraint("form_id", "position", name="uq_questions_form_position"),
+        UniqueConstraint(
+            "version_id", "position", name="uq_questions_version_position"
+        ),
         UniqueConstraint("id", "form_id", name="uq_questions_id_form"),
     )
 
@@ -96,6 +152,11 @@ class Question(Base):
         ForeignKey("forms.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    version_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("form_versions.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
     type: Mapped[str] = mapped_column(String(16), nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     required: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -104,6 +165,7 @@ class Question(Base):
     rating_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     form: Mapped[Form] = relationship(back_populates="questions")
+    version: Mapped[FormVersion | None] = relationship(back_populates="questions")
     options: Mapped[list[QuestionOption]] = relationship(
         back_populates="question",
         cascade="all, delete-orphan",
@@ -139,10 +201,21 @@ class QuestionOption(Base):
     question: Mapped[Question] = relationship(back_populates="options")
 
 
-# Keep the editor list query aligned with the API sort order.
+# Legacy draft questions have no version_id.  The partial index preserves the
+# original one-question-per-position rule without preventing identical positions
+# in separate immutable versions.
+Index(
+    "uq_questions_legacy_form_position",
+    Question.form_id,
+    Question.position,
+    unique=True,
+    sqlite_where=Question.version_id.is_(None),
+)
+Index("ix_questions_version_position", Question.version_id, Question.position)
 Index(
     "ix_forms_owner_updated_at_id",
     Form.owner_id,
     Form.updated_at.desc(),
     Form.id.desc(),
 )
+Index("ix_form_versions_form_version", FormVersion.form_id, FormVersion.version_number)
