@@ -4,9 +4,13 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from app.db import Author, Form, create_db_engine, utc_now
+from fastapi.testclient import TestClient
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import Session
+
+from app.db import Author, Form, create_db_engine, utc_now
+from app.db.dependencies import get_db
+from app.main import app
 
 
 # Each test gets its own file so WAL and multiple connections behave normally.
@@ -42,6 +46,29 @@ def db_engine(migration_config: Config, database_url: str) -> Iterator[Engine]:
 def db(db_engine: Engine) -> Iterator[Session]:
     with Session(db_engine) as session:
         yield session
+
+
+@pytest.fixture
+def api_client(
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[TestClient]:
+    monkeypatch.setenv("APP_ORIGINS", "http://testserver")
+
+    def override_get_db() -> Iterator[Session]:
+        with Session(db_engine, expire_on_commit=False) as session:
+            try:
+                yield session
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        app.dependency_overrides.pop(get_db, None)
 
 
 # The two forms let tests distinguish a missing parent from a mismatched parent.
