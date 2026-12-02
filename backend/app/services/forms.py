@@ -193,13 +193,17 @@ def list_forms(
     author_id: str,
     limit: int,
     offset: int,
+    archived: bool | None = None,
 ) -> dict[str, Any]:
-    total = db.scalar(
-        select(func.count()).select_from(Form).where(Form.owner_id == author_id)
-    )
+    filters = [Form.owner_id == author_id]
+    if archived is not None:
+        filters.append(
+            Form.archived_at.is_not(None) if archived else Form.archived_at.is_(None)
+        )
+    total = db.scalar(select(func.count()).select_from(Form).where(*filters))
     forms = db.scalars(
         select(Form)
-        .where(Form.owner_id == author_id)
+        .where(*filters)
         .options(selectinload(Form.versions))
         .order_by(Form.updated_at.desc(), Form.id.desc())
         .limit(limit)

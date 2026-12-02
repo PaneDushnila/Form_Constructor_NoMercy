@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, formatApiError, safePublicPath } from '../api/client'
 import type { FormListItem } from '../api/types'
 import { ErrorState, Loading } from '../components/AsyncState'
@@ -19,35 +19,71 @@ function statusLabel(form: FormListItem): string {
 }
 
 export default function Dashboard() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tab = searchParams.get('tab') === 'archive' ? 'archive' : 'active'
+  const archived = tab === 'archive'
+  const requestedPage = Number(searchParams.get('page') ?? '1')
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage - 1 : 0
   const [forms, setForms] = useState<FormListItem[]>([])
   const [total, setTotal] = useState(0)
-  const [page, setPage] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
   const [creating, setCreating] = useState(false)
   const [action, setAction] = useState('')
   const [reloadToken, setReloadToken] = useState(0)
   const navigate = useNavigate()
 
+  function selectTab(nextTab: 'active' | 'archive') {
+    if (nextTab === tab) return
+    setLoading(true)
+    setMessage('')
+    setSearchParams(current => {
+      const next = new URLSearchParams(current)
+      if (nextTab === 'archive') next.set('tab', 'archive')
+      else next.delete('tab')
+      next.delete('page')
+      return next
+    })
+  }
+
+  function setPage(nextPage: number, replace = false) {
+    setLoading(true)
+    setSearchParams(current => {
+      const next = new URLSearchParams(current)
+      if (nextPage > 0) next.set('page', String(nextPage + 1))
+      else next.delete('page')
+      return next
+    }, { replace })
+  }
+
   useEffect(() => {
     const controller = new AbortController()
+    let adjustingPage = false
     setLoading(true)
     setError('')
+    setForms([])
     api
-      .listForms({ limit: PAGE_SIZE, offset: page * PAGE_SIZE, signal: controller.signal })
+      .listForms({ limit: PAGE_SIZE, offset: page * PAGE_SIZE, archived, signal: controller.signal })
       .then(result => {
         if (controller.signal.aborted) return
-        setForms(result.items)
         setTotal(result.total)
+        const lastPage = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1)
+        if (page > lastPage) {
+          adjustingPage = true
+          setPage(lastPage, true)
+          return
+        }
+        setForms(result.items)
       })
       .catch(errorValue => {
         if (!controller.signal.aborted) setError(formatApiError(errorValue))
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false)
+        if (!controller.signal.aborted && !adjustingPage) setLoading(false)
       })
     return () => controller.abort()
-  }, [page, reloadToken])
+  }, [archived, page, reloadToken])
 
   async function create() {
     setCreating(true)
@@ -62,11 +98,13 @@ export default function Dashboard() {
     }
   }
 
-  async function runAction(form: FormListItem, operation: () => Promise<unknown>) {
+  async function runAction(form: FormListItem, operation: () => Promise<unknown>, successMessage = '') {
     setAction(form.id)
     setError('')
+    setMessage('')
     try {
       await operation()
+      setMessage(successMessage)
       setReloadToken(token => token + 1)
     } catch (errorValue) {
       setError(formatApiError(errorValue))
@@ -97,25 +135,61 @@ export default function Dashboard() {
         </button>
       </div>
 
-      {error && <div className="inline-error page-error" role="alert">{error}</div>}
+      <div
+        className="form-tabs"
+        role="tablist"
+        aria-label="Разделы форм"
+        onKeyDown={event => {
+          if (event.altKey || event.ctrlKey || event.metaKey) return
+          let nextTab: 'active' | 'archive'
+          if (event.key === 'Home') nextTab = 'active'
+          else if (event.key === 'End') nextTab = 'archive'
+          else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') nextTab = archived ? 'active' : 'archive'
+          else return
+          event.preventDefault()
+          selectTab(nextTab)
+          document.getElementById(`forms-tab-${nextTab}`)?.focus()
+        }}
+      >
+        {(['active', 'archive'] as const).map(item => (
+          <button
+            key={item}
+            id={`forms-tab-${item}`}
+            className="form-tab"
+            type="button"
+            role="tab"
+            aria-selected={tab === item}
+            aria-controls="forms-panel"
+            tabIndex={tab === item ? 0 : -1}
+            onClick={() => selectTab(item)}
+          >
+            {item === 'active' ? 'Активные' : 'Архив'}
+          </button>
+        ))}
+      </div>
+      {message && <div className="dashboard-notice" role="status">{message}</div>}
+      {error && forms.length > 0 && <div className="inline-error page-error" role="alert">{error}</div>}
+      <section id="forms-panel" role="tabpanel" aria-labelledby={`forms-tab-${tab}`} aria-busy={loading} tabIndex={0}>
       {loading ? (
         <Loading />
+      ) : error && forms.length === 0 ? (
+        <ErrorState message={error} onRetry={() => setReloadToken(token => token + 1)} />
       ) : forms.length === 0 ? (
         <div className="empty-card">
           <div className="empty-icon">✦</div>
-          <h2>{total === 0 ? 'В этой сессии пока нет форм' : 'На этой странице нет форм'}</h2>
+          <h2>{archived ? 'Архив пуст' : 'Нет активных форм'}</h2>
           <p>
-            {total === 0
-              ? 'Создайте форму, чтобы начать. Потеря cookie сессии означает потерю доступа к прежним формам.'
-              : 'Перейдите на предыдущую страницу списка.'}
+            {archived
+              ? 'Здесь появятся архивированные формы. Их можно восстановить вместе с вопросами и ответами.'
+              : 'Создайте новую форму или восстановите существующую из архива.'}
           </p>
-          {total === 0 ? (
+          {!archived ? (
             <button className="button primary" type="button" onClick={create} disabled={creating}>
               Создать форму
             </button>
           ) : (
-            <button className="button secondary" type="button" onClick={() => setPage(0)}>
-              К первой странице
+            <button className="button secondary" type="button" onClick={() => selectTab('active')}>
+              К активным формам
             </button>
           )}
         </div>
@@ -126,7 +200,8 @@ export default function Dashboard() {
               const editorPath = `/forms/${form.id}/edit`
               const resultsPath = `/forms/${form.id}/results`
               const publicPath = form.status === 'published' ? safePublicPath(form.public_path) : null
-              const busy = action === form.id
+              const busy = Boolean(action)
+              const hasResults = form.status === 'published' || Boolean(form.published_version) || Boolean(form.public_path)
               return (
                 <article className="form-card" key={form.id}>
                   <div className="form-card-top">
@@ -145,13 +220,13 @@ export default function Dashboard() {
                     <span>
                       {form.published_version ? `Опубликована v${form.published_version}` : 'Не опубликована'}
                     </span>
-                    {form.status !== 'draft' ? (
+                    {hasResults ? (
                       <Link className="public-form-link" to={resultsPath}>
                         Результаты →
                       </Link>
                     ) : (
                       <Link className="public-form-link" to={editorPath}>
-                        Открыть редактор →
+                        {form.status === 'archived' ? 'Открыть форму →' : 'Открыть редактор →'}
                       </Link>
                     )}
                   </div>
@@ -177,7 +252,7 @@ export default function Dashboard() {
                         className="button compact secondary"
                         type="button"
                         disabled={busy}
-                        onClick={() => runAction(form, () => api.restoreForm(form.id))}
+                        onClick={() => runAction(form, () => api.restoreForm(form.id), 'Форма восстановлена и перенесена в «Активные».')}
                       >
                         Восстановить
                       </button>
@@ -186,7 +261,7 @@ export default function Dashboard() {
                         className="button compact secondary"
                         type="button"
                         disabled={busy}
-                        onClick={() => runAction(form, () => api.archiveForm(form.id))}
+                        onClick={() => runAction(form, () => api.archiveForm(form.id), 'Форма перемещена в архив.')}
                       >
                         Архивировать
                       </button>
@@ -220,7 +295,7 @@ export default function Dashboard() {
                 className="button secondary"
                 type="button"
                 disabled={page === 0}
-                onClick={() => setPage(currentPage => currentPage - 1)}
+                onClick={() => setPage(page - 1)}
               >
                 ← Назад
               </button>
@@ -231,7 +306,7 @@ export default function Dashboard() {
                 className="button secondary"
                 type="button"
                 disabled={page >= totalPages - 1}
-                onClick={() => setPage(currentPage => currentPage + 1)}
+                onClick={() => setPage(page + 1)}
               >
                 Далее →
               </button>
@@ -239,6 +314,7 @@ export default function Dashboard() {
           )}
         </>
       )}
+      </section>
     </main>
   )
 }

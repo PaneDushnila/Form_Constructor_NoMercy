@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { api, formatApiError } from '../api/client'
 import type { AuthProfile } from '../api/types'
+import { useChangesGuard } from './UnsavedChangesContext'
 
 export default function AccountMenu() {
   const location = useLocation()
   const navigate = useNavigate()
+  const { request } = useChangesGuard()
   const [profile, setProfile] = useState<AuthProfile | null>(null)
   const [error, setError] = useState('')
   const [loggingOut, setLoggingOut] = useState(false)
@@ -29,9 +31,11 @@ export default function AccountMenu() {
     try {
       await api.logout()
       setProfile(null)
-      navigate('/forms')
+      await navigate('/forms')
+      return true
     } catch (errorValue) {
       setError(formatApiError(errorValue))
+      return false
     } finally {
       setLoggingOut(false)
     }
@@ -47,7 +51,7 @@ export default function AccountMenu() {
           <span className="account-avatar">{(profile.display_name || profile.username || '?')[0].toUpperCase()}</span>
           <span>{profile.display_name || profile.username}</span>
         </Link>
-        <button className="account-logout" type="button" onClick={logout} disabled={loggingOut}>
+        <button className="account-logout" type="button" onClick={() => request({ kind: 'logout', run: logout })} disabled={loggingOut}>
           {loggingOut ? 'Выход…' : 'Выйти'}
         </button>
       </div>

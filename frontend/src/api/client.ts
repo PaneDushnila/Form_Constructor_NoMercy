@@ -63,6 +63,7 @@ async function request<T>(
   path: string,
   init: RequestInit = {},
   credentials: RequestCredentials = 'include',
+  responseType: 'json' | 'blob' = 'json',
 ): Promise<T> {
   const headers = new Headers(init.headers)
   if (init.body != null && !headers.has('Content-Type')) {
@@ -88,6 +89,7 @@ async function request<T>(
     )
   }
   if (response.status === 204) return undefined as T
+  if (responseType === 'blob') return response.blob() as Promise<T>
   return response.json() as Promise<T>
 }
 
@@ -170,9 +172,13 @@ export const api = {
   listForms: ({
     limit = 20,
     offset = 0,
+    archived,
     signal,
-  }: { limit?: number; offset?: number; signal?: AbortSignal } = {}) =>
-    request<FormListResponse>(`/forms?limit=${limit}&offset=${offset}`, { signal }),
+  }: { limit?: number; offset?: number; archived?: boolean; signal?: AbortSignal } = {}) =>
+    request<FormListResponse>(
+      `/forms?limit=${limit}&offset=${offset}${archived === undefined ? '' : `&archived=${archived}`}`,
+      { signal },
+    ),
 
   createForm: (title: string, description = '') =>
     request<Form>('/forms', {
@@ -285,6 +291,16 @@ export const api = {
         ? `/forms/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/results/summary`
         : `/forms/${encodeURIComponent(id)}/results/summary`,
       { signal },
+    ),
+
+  exportResults: (id: string, versionId?: string, signal?: AbortSignal) =>
+    request<Blob>(
+      versionId
+        ? `/forms/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/results/export.csv`
+        : `/forms/${encodeURIComponent(id)}/results/export.csv`,
+      { signal },
+      'include',
+      'blob',
     ),
 
   submissions: (

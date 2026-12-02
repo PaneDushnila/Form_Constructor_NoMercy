@@ -2,6 +2,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -10,7 +11,7 @@ from app.db.dependencies import get_current_author, get_db
 from app.db.models.authors import Author
 from app.schemas.public import SubmissionDetailResponse, SubmissionListResponse
 from app.schemas.results import FormSummaryResponse
-from app.services.results import get_owned_form, get_summary
+from app.services.results import export_results_csv, get_owned_form, get_summary
 from app.services.submissions import get_submission, list_submissions
 
 router = APIRouter(prefix="/forms", tags=["Results"])
@@ -63,6 +64,32 @@ def get_form_summary(
         _validate_version(db, form.id, version_id) if version_id is not None else None
     )
     return get_summary(db=db, form_id=form.id, version_id=selected_version)
+
+
+@router.get("/{form_id}/results/export.csv", response_class=Response)
+@router.get(
+    "/{form_id}/versions/{version_id}/results/export.csv", response_class=Response
+)
+def export_form_results(
+    form_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    author: Annotated[Author, Depends(get_current_author)],
+    version_id: UUID | None = None,
+) -> Response:
+    form = _published_form(db, form_id, author.id)
+    selected_version = (
+        _validate_version(db, form.id, version_id) if version_id is not None else None
+    )
+    content = export_results_csv(db=db, form_id=form.id, version_id=selected_version)
+    filename = f"form-{form.id}-version-{selected_version or 'latest'}-results.csv"
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/{form_id}/submissions", response_model=SubmissionListResponse)

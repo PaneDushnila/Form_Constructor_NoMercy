@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { api, formatApiError } from '../api/client'
 import type { FormVersion, Submission, SubmissionDetail, Summary } from '../api/types'
@@ -54,6 +54,49 @@ export default function Results() {
   const [loading, setLoading] = useState(true)
   const [page, setPage] = useState(0)
   const [reloadToken, setReloadToken] = useState(0)
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState('')
+  const exportController = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    setExporting(false)
+    setExportError('')
+    return () => {
+      exportController.current?.abort()
+      exportController.current = null
+    }
+  }, [formId, selectedVersionId, submissionId])
+
+  async function exportCsv() {
+    if (!formId || exportController.current) return
+    const controller = new AbortController()
+    exportController.current = controller
+    setExporting(true)
+    setExportError('')
+    try {
+      const file = await api.exportResults(formId, selectedVersionId, controller.signal)
+      if (controller.signal.aborted) return
+      const version = versions.find(item => item.id === selectedVersionId)
+      const url = URL.createObjectURL(file)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `form-${formId}${version ? `-v${version.version_number}` : ''}-results.csv`
+      document.body.appendChild(link)
+      try {
+        link.click()
+      } finally {
+        link.remove()
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
+    } catch (errorValue) {
+      if (!controller.signal.aborted) setExportError(formatApiError(errorValue))
+    } finally {
+      if (exportController.current === controller) {
+        exportController.current = null
+        setExporting(false)
+      }
+    }
+  }
 
   useEffect(() => {
     if (!formId) return
@@ -185,19 +228,25 @@ export default function Results() {
           <p className="eyebrow">Аналитика</p>
           <h1>Результаты</h1>
         </div>
-        {versions.length > 0 && (
-          <label className="version-select">
-            <span>Версия результатов</span>
-            <select value={selectedVersionId ?? versions[0].id} onChange={event => selectVersion(event.target.value)}>
-              {versions.map(version => (
-                <option key={version.id} value={version.id}>
-                  v{version.version_number} · {version.title || 'Без названия'}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
+        <div className="results-actions">
+          {versions.length > 0 && (
+            <label className="version-select">
+              <span>Версия результатов</span>
+              <select value={selectedVersionId ?? versions[0].id} onChange={event => selectVersion(event.target.value)}>
+                {versions.map(version => (
+                  <option key={version.id} value={version.id}>
+                    v{version.version_number} · {version.title || 'Без названия'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button className="button primary" type="button" onClick={exportCsv} disabled={exporting || !summary}>
+            {exporting ? 'Подготовка CSV…' : 'Скачать CSV'}
+          </button>
+        </div>
       </div>
+      {exportError && <div className="inline-error page-error" role="alert">{exportError}</div>}
 
       {summary && (
         <>

@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useBlocker, useNavigate, useParams } from 'react-router-dom'
 import { api, ApiError, formatApiError, safePublicPath } from '../api/client'
 import type { Form, Question, QuestionType } from '../api/types'
 import { ErrorState, Loading } from '../components/AsyncState'
 import QuestionEditor from '../components/QuestionEditor'
+import { useChangesGuard, type GuardedAction } from '../components/UnsavedChangesContext'
+import UnsavedChangesDialog from '../components/UnsavedChangesDialog'
 import { copyText } from '../utils/clipboard'
 
 const MAX_QUESTIONS = 100
@@ -26,6 +28,22 @@ const makeQuestion = (type: QuestionType = 'text'): Question => ({
 })
 
 const delay = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds))
+
+function editableContent(form: Form, questions: Question[]): string {
+  return JSON.stringify({
+    title: form.title,
+    description: form.description,
+    questions: questions.map(question => ({
+      id: question.id,
+      type: question.type,
+      title: question.title,
+      required: question.required,
+      options: question.options.map(option => ({ id: option.id, label: option.label })),
+      rating_min: question.rating_min,
+      rating_max: question.rating_max,
+    })),
+  })
+}
 
 function questionProblems(question: Question): string[] {
   const problems: string[] = []
@@ -83,6 +101,97 @@ export default function Editor() {
   const [serverQuestionErrors, setServerQuestionErrors] = useState<
     Record<string, { question: Question; messages: string[] }>
   >({})
+  const [savedContent, setSavedContent] = useState<string | null>(null)
+  const [pendingAction, setPendingAction] = useState<GuardedAction | null>(null)
+  const [guardError, setGuardError] = useState('')
+  const [guardBusy, setGuardBusy] = useState(false)
+  const bypassGuard = useRef(false)
+  const { register, request } = useChangesGuard()
+  const readOnly = !form || form.status === 'archived' || (form.status === 'published' && !form.editing_version_id)
+  const isDirty = !loading && !readOnly && form.id === formId && savedContent !== null &&
+    editableContent(form, questions) !== savedContent
+  const busy = saving || guardBusy
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    !bypassGuard.current && (isDirty || busy) && (
+      currentLocation.pathname !== nextLocation.pathname ||
+      currentLocation.search !== nextLocation.search ||
+      currentLocation.hash !== nextLocation.hash
+    ),
+  )
+
+  function applySavedForm(updated: Form) {
+    setForm(updated)
+    setQuestions(updated.questions)
+    setSavedContent(editableContent(updated, updated.questions))
+  }
+
+  useEffect(() => {
+    if (isDirty) setMessage(current => current === 'Сохранено' ? '' : current)
+  }, [isDirty])
+
+  useEffect(() => {
+    if (!isDirty && !busy) return
+    function beforeUnload(event: BeforeUnloadEvent) {
+      if (bypassGuard.current) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', beforeUnload)
+    return () => window.removeEventListener('beforeunload', beforeUnload)
+  }, [isDirty, busy])
+
+  useEffect(() => register(action => {
+    if (isDirty || busy) {
+      setGuardError('')
+      setPendingAction(action)
+    } else {
+      void action.run()
+    }
+  }), [isDirty, busy, register])
+
+  useEffect(() => {
+    if (blocker.state === 'blocked') {
+      setPendingAction(null)
+      setGuardError('')
+    }
+  }, [blocker.state])
+
+  useEffect(() => {
+    if (blocker.state === 'blocked' && !isDirty && !busy) blocker.proceed()
+  }, [blocker, isDirty, busy])
+
+  function cancelPendingAction() {
+    if (busy) return
+    setPendingAction(null)
+    setGuardError('')
+    if (blocker.state === 'blocked') blocker.reset()
+  }
+
+  async function continuePendingAction() {
+    if (busy) return
+    if (blocker.state === 'blocked') {
+      blocker.proceed()
+      return
+    }
+    if (!pendingAction) return
+    const action = pendingAction
+    setPendingAction(null)
+    setGuardBusy(true)
+    bypassGuard.current = action.kind === 'logout'
+    try {
+      await action.run()
+    } finally {
+      bypassGuard.current = false
+      setGuardBusy(false)
+    }
+  }
+
+  async function saveAndContinue() {
+    if (busy) return
+    if (!(await save())) return
+    if (pendingAction) await continuePendingAction()
+    // A blocked navigation proceeds in the effect once the saved snapshot is applied.
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -93,6 +202,8 @@ export default function Editor() {
     }
 
     setLoading(true)
+    setSavedContent(null)
+    bypassGuard.current = false
     setError('')
     setMessage('')
     setShowValidation(false)
@@ -101,8 +212,7 @@ export default function Editor() {
       .getForm(formId, controller.signal)
       .then(loadedForm => {
         if (controller.signal.aborted) return
-        setForm(loadedForm)
-        setQuestions(loadedForm.questions)
+        applySavedForm(loadedForm)
       })
       .catch(errorValue => {
         if (!controller.signal.aborted) setError(formatApiError(errorValue))
@@ -137,27 +247,32 @@ export default function Editor() {
     )
   }
 
-  async function save() {
+  async function save(): Promise<boolean> {
     if (!form || form.status === 'archived' || (form.status === 'published' && !form.editing_version_id)) {
-      return
+      return false
     }
     setSaving(true)
     setMessage('')
     setError('')
     setServerQuestionErrors({})
+    setGuardError('')
     try {
       const updated = form.editing_version_id
         ? await api.updateVersion(form, form.editing_version_id, questions)
         : await api.updateForm(form, questions)
-      setForm(updated)
-      setQuestions(updated.questions)
+      applySavedForm(updated)
       setMessage('Сохранено')
+      return true
     } catch (errorValue) {
       if (errorValue instanceof ApiError && errorValue.code === 'revision_conflict') {
-        setMessage('Форма изменилась в другой вкладке. Обновите страницу.')
+        const conflictMessage = 'Форма изменилась в другой вкладке. Ваши правки остались в редакторе; сохранение не выполнено.'
+        setMessage(conflictMessage)
+        setGuardError(conflictMessage)
       } else {
         showRequestError(errorValue)
+        setGuardError(formatApiError(errorValue))
       }
+      return false
     } finally {
       setSaving(false)
     }
@@ -183,8 +298,7 @@ export default function Editor() {
       const updated = versionId
         ? await api.updateVersion(form, versionId, questions)
         : await api.updateForm(form, questions)
-      setForm(updated)
-      setQuestions(updated.questions)
+      applySavedForm(updated)
       submittedQuestions = updated.questions
       let result: Awaited<ReturnType<typeof api.publish>> | undefined
       for (const retryDelay of [0, 150, 350]) {
@@ -222,14 +336,7 @@ export default function Editor() {
       setMessage(versionId ? 'Новая версия опубликована' : 'Форма опубликована')
     } catch (errorValue) {
       if (errorValue instanceof ApiError && errorValue.code === 'revision_conflict' && form) {
-        try {
-          const fresh = await api.getForm(form.id)
-          setForm(fresh)
-          setQuestions(fresh.questions)
-          setMessage('Версия формы обновлена. Проверьте данные и повторите публикацию.')
-        } catch (reloadError) {
-          setMessage(formatApiError(reloadError))
-        }
+        setMessage('Форма изменилась в другой вкладке. Публикация не выполнена; ваши правки остались в редакторе.')
       } else {
         showRequestError(errorValue, submittedQuestions)
       }
@@ -244,8 +351,7 @@ export default function Editor() {
     setMessage('')
     try {
       const updated = await api.createVersionDraft(form.id)
-      setForm(updated)
-      setQuestions(updated.questions)
+      applySavedForm(updated)
       setMessage(`Создана новая версия v${updated.draft_version}`)
     } catch (errorValue) {
       setMessage(formatApiError(errorValue))
@@ -263,7 +369,7 @@ export default function Editor() {
         form.collection_status === 'open'
           ? await api.closeCollection(form.id)
           : await api.reopenCollection(form.id)
-      setForm(updated)
+      applySavedForm(updated)
       setMessage(updated.collection_status === 'open' ? 'Сбор снова открыт' : 'Сбор ответов закрыт')
     } catch (errorValue) {
       setMessage(formatApiError(errorValue))
@@ -273,15 +379,16 @@ export default function Editor() {
   }
 
   async function archive() {
-    if (!form) return
+    if (!form) return false
     setSaving(true)
     try {
       const updated = await api.archiveForm(form.id)
-      setForm(updated)
-      setQuestions(updated.questions)
+      applySavedForm(updated)
       setMessage('Форма отправлена в архив')
+      return true
     } catch (errorValue) {
       setMessage(formatApiError(errorValue))
+      return false
     } finally {
       setSaving(false)
     }
@@ -292,8 +399,7 @@ export default function Editor() {
     setSaving(true)
     try {
       const updated = await api.restoreForm(form.id)
-      setForm(updated)
-      setQuestions(updated.questions)
+      applySavedForm(updated)
       setMessage('Форма восстановлена; сбор остаётся закрытым до повторного открытия')
     } catch (errorValue) {
       setMessage(formatApiError(errorValue))
@@ -307,8 +413,10 @@ export default function Editor() {
     setSaving(true)
     try {
       await api.deleteForm(form.id)
-      navigate('/forms')
+      bypassGuard.current = true
+      await navigate(form.status === 'archived' ? '/forms?tab=archive' : '/forms')
     } catch (errorValue) {
+      bypassGuard.current = false
       setMessage(formatApiError(errorValue))
       setSaving(false)
     }
@@ -326,7 +434,6 @@ export default function Editor() {
     )
   }
 
-  const readOnly = form.status === 'archived' || (form.status === 'published' && !form.editing_version_id)
   const canEdit = !readOnly
   const publicPath = form.status === 'published' ? safePublicPath(form.public_path) : null
   const titleError = canEdit && showValidation && !form.title.trim()
@@ -372,51 +479,54 @@ export default function Editor() {
   return (
     <main className="page editor-page">
       <div className="editor-toolbar">
-        <Link className="back-link" to="/forms">← Все формы</Link>
+        <Link className="back-link" to={form.status === 'archived' ? '/forms?tab=archive' : '/forms'}>
+          {form.status === 'archived' ? '← Архив' : '← Все формы'}
+        </Link>
         <div className="toolbar-actions">
-          {form.status !== 'draft' && (
+          {(form.status === 'published' || form.published_version !== null || Boolean(form.public_path)) && (
             <Link className="button secondary" to={`/forms/${form.id}/results`}>
               Результаты
             </Link>
           )}
           {form.status === 'published' && !form.editing_version_id && (
-            <button className="button secondary" type="button" onClick={createVersion} disabled={saving}>
+            <button className="button secondary" type="button" onClick={createVersion} disabled={busy}>
               Редактировать новую версию
             </button>
           )}
           {canEdit && (
-            <button className="button secondary" type="button" onClick={save} disabled={saving}>
+            <button className="button secondary" type="button" onClick={save} disabled={busy}>
               Сохранить
             </button>
           )}
           {canEdit && (
-            <button className="button primary" type="button" onClick={publish} disabled={saving}>
+            <button className="button primary" type="button" onClick={publish} disabled={busy}>
               {saving ? 'Сохранение…' : form.status === 'draft' ? 'Опубликовать ↗' : 'Опубликовать версию ↗'}
             </button>
           )}
           {form.status === 'published' && !form.editing_version_id && (
-            <button className="button secondary" type="button" onClick={changeCollection} disabled={saving}>
+            <button className="button secondary" type="button" onClick={changeCollection} disabled={busy}>
               {form.collection_status === 'open' ? 'Закрыть сбор' : 'Открыть сбор'}
             </button>
           )}
           {form.status === 'archived' ? (
-            <button className="button secondary" type="button" onClick={restore} disabled={saving}>
+            <button className="button secondary" type="button" onClick={restore} disabled={busy}>
               Восстановить
             </button>
           ) : (
-            <button className="button secondary" type="button" onClick={archive} disabled={saving}>
+            <button className="button secondary" type="button" onClick={() => request({ kind: 'archive', run: archive })} disabled={busy}>
               Архивировать
             </button>
           )}
-          <button className="button danger" type="button" onClick={remove} disabled={saving}>
+          <button className="button danger" type="button" onClick={remove} disabled={busy}>
             Удалить
           </button>
           {message && <span className="save-message">{message}</span>}
+          {isDirty && <span className="unsaved-indicator" role="status">Есть несохранённые изменения</span>}
         </div>
       </div>
 
       <div className="editor-layout">
-        <section className="editor-main">
+        <fieldset className="editor-main" disabled={busy} aria-label="Редактор формы">
           <div className="editor-intro">
             <span className={`status ${form.status} ${form.collection_status}`}>
               {statusText(form)}
@@ -475,13 +585,13 @@ export default function Editor() {
             <button
               className="add-question"
               type="button"
-              disabled={questions.length >= MAX_QUESTIONS || saving}
+              disabled={questions.length >= MAX_QUESTIONS || busy}
               onClick={() => setQuestions(current => [...current, makeQuestion()])}
             >
               {questions.length >= MAX_QUESTIONS ? 'Достигнут лимит вопросов' : '+ Добавить вопрос'}
             </button>
           )}
-        </section>
+        </fieldset>
 
         <aside className="editor-aside">
           <div className="side-card">
@@ -507,6 +617,15 @@ export default function Editor() {
           )}
         </aside>
       </div>
+      <UnsavedChangesDialog
+        open={blocker.state === 'blocked' || pendingAction !== null}
+        action={blocker.state === 'blocked' ? 'leave' : pendingAction?.kind ?? 'leave'}
+        busy={busy}
+        error={guardError}
+        onSave={saveAndContinue}
+        onDiscard={continuePendingAction}
+        onCancel={cancelPendingAction}
+      />
     </main>
   )
 }

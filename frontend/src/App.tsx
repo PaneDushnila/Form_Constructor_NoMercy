@@ -1,7 +1,16 @@
 import type { ReactNode } from 'react'
-import { Link, Navigate, Route, Routes } from 'react-router-dom'
+import {
+  createBrowserRouter,
+  createRoutesFromElements,
+  Link,
+  Navigate,
+  Outlet,
+  Route,
+  RouterProvider,
+} from 'react-router-dom'
 import AccountMenu from './components/AccountMenu'
 import PublicLinkButton from './components/PublicLinkButton'
+import { UnsavedChangesProvider } from './components/UnsavedChangesContext'
 import AuthPage from './pages/Auth'
 import Dashboard from './pages/Dashboard'
 import Editor from './pages/Editor'
@@ -27,20 +36,22 @@ export function Shell({ children }: { children: ReactNode }) {
   )
 }
 
+const router = createBrowserRouter(
+  createRoutesFromElements(
+    <Route element={<UnsavedChangesProvider><Shell><Outlet /></Shell></UnsavedChangesProvider>}>
+      <Route path="/forms" element={<Dashboard />} />
+      <Route path="/forms/:formId/edit" element={<Editor />} />
+      <Route path="/forms/:formId/results" element={<Results />} />
+      <Route path="/forms/:formId/results/:submissionId" element={<Results />} />
+      <Route path="/login" element={<AuthPage mode="login" />} />
+      <Route path="/register" element={<AuthPage mode="register" />} />
+      <Route path="/profile" element={<Profile />} />
+      <Route path="/f/:slug" element={<PublicFormPage />} />
+      <Route path="*" element={<Navigate to="/forms" replace />} />
+    </Route>,
+  ),
+)
+
 export default function App() {
-  return (
-    <Shell>
-      <Routes>
-        <Route path="/forms" element={<Dashboard />} />
-        <Route path="/forms/:formId/edit" element={<Editor />} />
-        <Route path="/forms/:formId/results" element={<Results />} />
-        <Route path="/forms/:formId/results/:submissionId" element={<Results />} />
-        <Route path="/login" element={<AuthPage mode="login" />} />
-        <Route path="/register" element={<AuthPage mode="register" />} />
-        <Route path="/profile" element={<Profile />} />
-        <Route path="/f/:slug" element={<PublicFormPage />} />
-        <Route path="*" element={<Navigate to="/forms" replace />} />
-      </Routes>
-    </Shell>
-  )
+  return <RouterProvider router={router} />
 }

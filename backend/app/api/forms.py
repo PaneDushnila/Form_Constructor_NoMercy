@@ -78,10 +78,13 @@ def get_forms(
     author: Annotated[Author | None, Depends(get_optional_author)],
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
+    archived: Annotated[bool | None, Query()] = None,
 ):
     if author is None:
         return FormListResponse(items=[], total=0, limit=limit, offset=offset)
-    return list_forms(db=db, author_id=author.id, limit=limit, offset=offset)
+    return list_forms(
+        db=db, author_id=author.id, limit=limit, offset=offset, archived=archived
+    )
 
 
 @router.get("/{form_id}", response_model=FormResponse)

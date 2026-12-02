@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 from typing import Any
 
 from fastapi import HTTPException
@@ -146,3 +148,81 @@ def get_summary(
                 ]
         result_questions.append(item)
     return {"total_submissions": total, "questions": result_questions}
+
+
+def _csv_cell(value: str) -> str:
+    # Keep user-supplied values from being interpreted as spreadsheet formulas.
+    if value.startswith(("\t", "\r", "\n")) or value.lstrip().startswith(
+        ("=", "+", "-", "@")
+    ):
+        return "'" + value
+    return value
+
+
+def export_results_csv(
+    db: Session, form_id: str, version_id: str | None = None
+) -> bytes:
+    form = _form_with_versions(db, form_id)
+    version, questions = _target_version(form, version_id)
+    filters = [Submission.form_id == form_id]
+    filters.append(
+        Submission.form_version_id == version.id
+        if version is not None
+        else Submission.form_version_id.is_(None)
+    )
+    submissions = db.scalars(
+        select(Submission)
+        .where(*filters)
+        .order_by(Submission.submitted_at.desc(), Submission.id.desc())
+    ).all()
+    submission_ids = select(Submission.id).where(*filters)
+    answers = db.scalars(
+        select(Answer).where(Answer.submission_id.in_(submission_ids))
+    ).all()
+    selected_options: dict[str, set[str]] = {}
+    for answer_id, option_id in db.execute(
+        select(AnswerOption.answer_id, AnswerOption.option_id)
+        .join(Answer, Answer.id == AnswerOption.answer_id)
+        .where(Answer.submission_id.in_(submission_ids))
+    ):
+        selected_options.setdefault(answer_id, set()).add(option_id)
+
+    question_by_id = {question.id: question for question in questions}
+    values: dict[str, dict[str, str]] = {}
+    for answer in answers:
+        if answer.text_value is not None:
+            value = answer.text_value
+        elif answer.rating_value is not None:
+            value = str(answer.rating_value)
+        else:
+            question = question_by_id.get(answer.question_id)
+            if question is None:
+                continue
+            option_ids = selected_options.get(answer.id, set())
+            value = "; ".join(
+                option.label
+                for option in sorted(question.options, key=lambda item: item.position)
+                if option.id in option_ids
+            )
+        values.setdefault(answer.submission_id, {})[answer.question_id] = value
+
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, delimiter=";", quoting=csv.QUOTE_ALL)
+    writer.writerow(
+        ["ID ответа", "Дата отправки (UTC)", "Имя респондента"]
+        + [
+            f"{index + 1}. {question.title or 'Без названия'}"
+            for index, question in enumerate(questions)
+        ]
+    )
+    for submission in submissions:
+        row = [
+            submission.id,
+            submission.submitted_at,
+            submission.respondent_name or "",
+        ]
+        row.extend(
+            values.get(submission.id, {}).get(question.id, "") for question in questions
+        )
+        writer.writerow([_csv_cell(value) for value in row])
+    return output.getvalue().encode("utf-8-sig")
