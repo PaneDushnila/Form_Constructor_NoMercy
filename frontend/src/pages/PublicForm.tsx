@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useParams } from 'react-router-dom'
 import { api, ApiError, formatApiError } from '../api/client'
-import type { AnswerInput, PublicForm } from '../api/types'
+import type { AnswerInput, ApiErrorDetail, PublicForm } from '../api/types'
 import QuestionInput, { type AnswerValue } from '../components/QuestionInput'
 import { ErrorState, Loading } from '../components/AsyncState'
 
@@ -11,6 +11,19 @@ function isEmptyAnswer(value: AnswerValue | undefined): boolean {
     (typeof value === 'string' && value.trim() === '') ||
     (Array.isArray(value) && value.length === 0)
   )
+}
+
+const requiredAnswerMessage = 'Ответьте на этот обязательный вопрос'
+const answerErrorMessages: Record<string, string> = {
+  expected_text: 'Введите текстовый ответ',
+  expected_options: 'Выберите вариант ответа',
+  select_exactly_one: 'Выберите один вариант ответа',
+  unknown_option: 'Выберите вариант из списка',
+  expected_rating: 'Выберите оценку',
+  out_of_range: 'Выберите оценку в указанном диапазоне',
+  int_type: 'Оценка должна быть целым числом',
+  string_too_long: 'Ответ не должен превышать 5000 символов',
+  unknown_question: 'Вопрос изменился. Обновите страницу формы',
 }
 
 export default function PublicFormPage() {
@@ -25,6 +38,9 @@ export default function PublicFormPage() {
   const [sending, setSending] = useState(false)
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
+  const [showValidation, setShowValidation] = useState(false)
+  const [serverAnswerErrors, setServerAnswerErrors] = useState<Record<string, string[]>>({})
+  const [respondentNameError, setRespondentNameError] = useState('')
 
   useEffect(() => {
     const controller = new AbortController()
@@ -32,6 +48,9 @@ export default function PublicFormPage() {
     setAnswers({})
     setRespondentName('')
     setError('')
+    setShowValidation(false)
+    setServerAnswerErrors({})
+    setRespondentNameError('')
     setSubmitted(false)
     setClosed(false)
     setSending(false)
@@ -79,24 +98,69 @@ export default function PublicFormPage() {
 
   function updateAnswer(questionId: string, value: AnswerValue) {
     setAnswers(current => ({ ...current, [questionId]: value }))
+    setServerAnswerErrors(current => {
+      const next = { ...current }
+      delete next[questionId]
+      return next
+    })
     resetSubmissionKey()
   }
 
   function updateRespondentName(value: string) {
     setRespondentName(value)
+    setRespondentNameError('')
     resetSubmissionKey()
+  }
+
+  function showSubmissionError(errorValue: unknown, payload: AnswerInput[]) {
+    if (!form || !(errorValue instanceof ApiError) || errorValue.status !== 422) {
+      setError(formatApiError(errorValue))
+      return
+    }
+    const questionErrors: Record<string, string[]> = {}
+    const remainingDetails: ApiErrorDetail[] = []
+    let nameError = ''
+    for (const detail of errorValue.details) {
+      if (detail.path === 'respondent_name') {
+        nameError = detail.code === 'string_too_long'
+          ? 'Имя не должно превышать 120 символов'
+          : 'Проверьте указанное имя'
+        continue
+      }
+      const requiredQuestion = detail.code.startsWith('required_question:')
+      const match = /^answers\.(\d+)(?:\.|$)/.exec(detail.path ?? '')
+      const questionId = requiredQuestion
+        ? detail.code.slice('required_question:'.length)
+        : match ? payload[Number(match[1])]?.question_id : undefined
+      if (!questionId || !form.questions.some(question => question.id === questionId)) {
+        remainingDetails.push(detail)
+        continue
+      }
+      const message = requiredQuestion
+        ? requiredAnswerMessage
+        : answerErrorMessages[detail.code] ?? 'Проверьте ответ на этот вопрос'
+      const messages = questionErrors[questionId] ??= []
+      if (!messages.includes(message)) messages.push(message)
+    }
+    setServerAnswerErrors(questionErrors)
+    setRespondentNameError(nameError)
+    setError(
+      remainingDetails.length || (!nameError && !Object.keys(questionErrors).length)
+        ? formatApiError(new ApiError(errorValue.status, errorValue.code, errorValue.message, remainingDetails))
+        : '',
+    )
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (!form || !slug || closed) return
     setError('')
+    setShowValidation(true)
 
     const missing = form.questions.some(question =>
       question.required && isEmptyAnswer(answers[question.id]),
     )
     if (missing) {
-      setError('Ответьте на все обязательные вопросы')
       return
     }
 
@@ -120,6 +184,8 @@ export default function PublicFormPage() {
 
     const requestKey = idempotencyKey ?? crypto.randomUUID()
     setIdempotencyKey(requestKey)
+    setServerAnswerErrors({})
+    setRespondentNameError('')
     setSending(true)
     try {
       await api.submit(slug, payload, requestKey, respondentName)
@@ -130,7 +196,7 @@ export default function PublicFormPage() {
       if (errorValue instanceof ApiError && errorValue.code === 'collection_closed') {
         setClosed(true)
       }
-      setError(formatApiError(errorValue))
+      showSubmissionError(errorValue, payload)
     } finally {
       setSending(false)
     }
@@ -172,27 +238,51 @@ export default function PublicFormPage() {
               maxLength={120}
               placeholder="Как к вам обращаться"
               disabled={sending || closed}
+              aria-invalid={Boolean(respondentNameError)}
+              aria-describedby={respondentNameError ? 'respondent-name-error' : undefined}
               onChange={event => updateRespondentName(event.target.value)}
             />
           </label>
+          {respondentNameError && (
+            <div className="answer-validation" id="respondent-name-error" role="alert">{respondentNameError}</div>
+          )}
         </div>
         {error && <div className="inline-error" role="alert">{error}</div>}
         {closed && <div className="closed-notice" role="status">Сбор ответов по этой форме закрыт.</div>}
-        {form.questions.map((question, index) => (
-          <section className="public-question" key={question.id}>
-            <div className="question-label">
-              <span>{index + 1}</span>
-              <h2>{question.title || 'Без названия'}</h2>
-              {question.required && <b aria-label="Обязательный вопрос">*</b>}
-            </div>
-            <QuestionInput
-              question={question}
-              value={answers[question.id]}
-              disabled={sending || closed}
-              onChange={value => updateAnswer(question.id, value)}
-            />
-          </section>
-        ))}
+        {form.questions.map((question, index) => {
+          const errors = [...new Set([
+            ...(showValidation && question.required && isEmptyAnswer(answers[question.id])
+              ? [requiredAnswerMessage]
+              : []),
+            ...(serverAnswerErrors[question.id] ?? []),
+          ])]
+          const errorId = errors.length ? `answer-${question.id}-errors` : undefined
+          return (
+            <section
+              className={`public-question${errors.length ? ' has-errors' : ''}`}
+              key={question.id}
+              aria-labelledby={`question-${question.id}-title`}
+            >
+              <div className="question-label">
+                <span>{index + 1}</span>
+                <h2 id={`question-${question.id}-title`}>{question.title || 'Без названия'}</h2>
+                {question.required && <b aria-label="Обязательный вопрос">*</b>}
+              </div>
+              <QuestionInput
+                question={question}
+                value={answers[question.id]}
+                disabled={sending || closed}
+                errorId={errorId}
+                onChange={value => updateAnswer(question.id, value)}
+              />
+              {errors.length > 0 && (
+                <div className="answer-validation" id={errorId} role="alert">
+                  {errors.map(message => <p key={message}>{message}</p>)}
+                </div>
+              )}
+            </section>
+          )
+        })}
         <button className="button primary submit-button" type="submit" disabled={sending || closed}>
           {closed ? 'Сбор закрыт' : sending ? 'Отправка…' : idempotencyKey ? 'Повторить отправку' : 'Отправить ответы'}
         </button>

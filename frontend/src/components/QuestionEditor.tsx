@@ -20,6 +20,7 @@ export default function QuestionEditor({
   onMoveDown,
   canMoveDown = true,
   readOnly = false,
+  errors = [],
 }: {
   question: Question
   index: number
@@ -29,8 +30,10 @@ export default function QuestionEditor({
   onMoveDown: () => void
   canMoveDown?: boolean
   readOnly?: boolean
+  errors?: string[]
 }) {
   const patch = (changes: Partial<Question>) => onChange({ ...question, ...changes })
+  const errorsId = `question-${question.id}-errors`
 
   function changeType(type: QuestionType) {
     const options =
@@ -51,7 +54,11 @@ export default function QuestionEditor({
   }
 
   return (
-    <article className="question-editor">
+    <article
+      className={`question-editor${errors.length ? ' has-errors' : ''}`}
+      aria-label={`Вопрос ${index + 1}`}
+      aria-describedby={errors.length ? errorsId : undefined}
+    >
       <div className="question-editor-head">
         <span className="question-number">{String(index + 1).padStart(2, '0')}</span>
         <select
@@ -201,6 +208,11 @@ export default function QuestionEditor({
               onChange={event => patch({ rating_max: Number(event.target.value) })}
             />
           </label>
+        </div>
+      )}
+      {errors.length > 0 && (
+        <div className="editor-validation" id={errorsId} role="alert">
+          {errors.map(error => <p key={error}>{error}</p>)}
         </div>
       )}
     </article>

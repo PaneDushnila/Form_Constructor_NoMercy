@@ -2,6 +2,12 @@
 
 /* Form fields and choice controls */
 .question-editor{background:#fff;border:1px solid #e7eaf0;border-radius:15px;padding:22px 24px;margin-bottom:14px;box-shadow:0 6px 20px #24305008}
+.question-editor.has-errors{border-color:#e5a0ad}
+.editor-validation,.answer-validation{margin:14px 0 0;padding:12px 14px;border-radius:9px;background:#fff1f3;color:#b43e55;font-size:13px}
+.editor-validation p,.answer-validation p{margin:0}.editor-validation p+p,.answer-validation p+p{margin-top:5px}
+.editor-main>.editor-validation{margin-bottom:14px}
+.public-question.has-errors{box-shadow:inset 3px 0 #e5a0ad}
+.answer-textarea[aria-invalid="true"]{border-color:#e5a0ad}
 .question-editor-head{gap:12px;margin-bottom:2px}
 .question-number{display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:#efedff;color:#6156d9;font-size:12px;font-weight:800;flex:none}
 .question-editor-head select,.version-select select{appearance:none;min-width:170px;padding:9px 34px 9px 12px;border:1px solid #dfe3ec;border-radius:9px;background:#fff;color:#3d4658;font-size:12px;font-weight:700;outline:0;background-image:linear-gradient(45deg,transparent 50%,#8992a4 50%),linear-gradient(135deg,#8992a4 50%,transparent 50%);background-position:calc(100% - 15px) 15px,calc(100% - 10px) 15px;background-size:5px 5px,5px 5px;background-repeat:no-repeat;transition:border-color .15s,box-shadow .15s}

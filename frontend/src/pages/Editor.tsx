@@ -27,34 +27,39 @@ const makeQuestion = (type: QuestionType = 'text'): Question => ({
 
 const delay = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds))
 
-function publishProblems(form: Form, questions: Question[]): string[] {
+function questionProblems(question: Question): string[] {
   const problems: string[] = []
-  if (!form.title.trim()) problems.push('Укажите название формы')
-  if (!questions.length) problems.push('Добавьте хотя бы один вопрос')
-
-  questions.forEach((question, index) => {
-    const number = index + 1
-    if (!question.title.trim()) problems.push(`Заполните текст вопроса №${number}`)
-    if (question.type === 'single_choice' || question.type === 'multiple_choice') {
-      const labels = question.options.map(option => option.label.trim())
-      if (labels.length < 2) problems.push(`Добавьте минимум два варианта в вопрос №${number}`)
-      if (labels.some(label => !label)) problems.push(`Заполните все варианты в вопросе №${number}`)
-      if (new Set(labels).size !== labels.length) {
-        problems.push(`Варианты в вопросе №${number} не должны повторяться`)
-      }
+  if (!question.title.trim()) problems.push('Заполните текст вопроса')
+  if (question.type === 'single_choice' || question.type === 'multiple_choice') {
+    const labels = question.options.map(option => option.label.trim())
+    if (labels.length < 2) problems.push('Добавьте минимум два варианта ответа')
+    if (labels.some(label => !label)) problems.push('Заполните все варианты ответа')
+    if (new Set(labels).size !== labels.length) {
+      problems.push('Варианты ответа не должны повторяться')
     }
-    if (
-      question.type === 'rating' &&
-      (question.rating_min == null ||
-        question.rating_max == null ||
-        question.rating_min < 0 ||
-        question.rating_min >= question.rating_max ||
-        question.rating_max > 10)
-    ) {
-      problems.push(`Проверьте диапазон оценки в вопросе №${number}: от 0 до 10`)
-    }
-  })
+  }
+  if (
+    question.type === 'rating' &&
+    (question.rating_min == null ||
+      question.rating_max == null ||
+      !Number.isInteger(question.rating_min) ||
+      !Number.isInteger(question.rating_max) ||
+      question.rating_min < 0 ||
+      question.rating_min >= question.rating_max ||
+      question.rating_max > 10)
+  ) {
+    problems.push('Укажите целые границы оценки от 0 до 10: начало должно быть меньше конца')
+  }
   return problems
+}
+
+const questionErrorMessages: Record<string, string> = {
+  required: 'Заполните текст вопроса',
+  at_least_two_required: 'Добавьте минимум два варианта ответа',
+  blank_option: 'Заполните все варианты ответа',
+  duplicate_options: 'Варианты ответа не должны повторяться',
+  invalid_range: 'Проверьте диапазон оценки: начало должно быть меньше конца, от 0 до 10',
+  int_type: 'Границы оценки должны быть целыми числами',
 }
 
 function statusText(form: Form): string {
@@ -74,6 +79,10 @@ export default function Editor() {
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [reloadToken, setReloadToken] = useState(0)
+  const [showValidation, setShowValidation] = useState(false)
+  const [serverQuestionErrors, setServerQuestionErrors] = useState<
+    Record<string, { question: Question; messages: string[] }>
+  >({})
 
   useEffect(() => {
     const controller = new AbortController()
@@ -86,6 +95,8 @@ export default function Editor() {
     setLoading(true)
     setError('')
     setMessage('')
+    setShowValidation(false)
+    setServerQuestionErrors({})
     api
       .getForm(formId, controller.signal)
       .then(loadedForm => {
@@ -103,6 +114,29 @@ export default function Editor() {
     return () => controller.abort()
   }, [formId, reloadToken])
 
+  function showRequestError(errorValue: unknown, submittedQuestions = questions) {
+    if (!(errorValue instanceof ApiError) || errorValue.status !== 422) {
+      setMessage(formatApiError(errorValue))
+      return
+    }
+    const questionErrors: typeof serverQuestionErrors = {}
+    const remainingDetails = errorValue.details.filter(detail => {
+      const match = /^questions\.(\d+)(?:\.|$)/.exec(detail.path ?? '')
+      const question = match ? submittedQuestions[Number(match[1])] : undefined
+      if (!question) return true
+      const entry = questionErrors[question.id] ??= { question, messages: [] }
+      const message = questionErrorMessages[detail.code] ?? 'Проверьте настройки вопроса и значения полей'
+      if (!entry.messages.includes(message)) entry.messages.push(message)
+      return false
+    })
+    setServerQuestionErrors(questionErrors)
+    setMessage(
+      remainingDetails.length || !Object.keys(questionErrors).length
+        ? formatApiError(new ApiError(errorValue.status, errorValue.code, errorValue.message, remainingDetails))
+        : '',
+    )
+  }
+
   async function save() {
     if (!form || form.status === 'archived' || (form.status === 'published' && !form.editing_version_id)) {
       return
@@ -110,6 +144,7 @@ export default function Editor() {
     setSaving(true)
     setMessage('')
     setError('')
+    setServerQuestionErrors({})
     try {
       const updated = form.editing_version_id
         ? await api.updateVersion(form, form.editing_version_id, questions)
@@ -118,11 +153,11 @@ export default function Editor() {
       setQuestions(updated.questions)
       setMessage('Сохранено')
     } catch (errorValue) {
-      setMessage(
-        errorValue instanceof ApiError && errorValue.code === 'revision_conflict'
-          ? 'Форма изменилась в другой вкладке. Обновите страницу.'
-          : formatApiError(errorValue),
-      )
+      if (errorValue instanceof ApiError && errorValue.code === 'revision_conflict') {
+        setMessage('Форма изменилась в другой вкладке. Обновите страницу.')
+      } else {
+        showRequestError(errorValue)
+      }
     } finally {
       setSaving(false)
     }
@@ -132,9 +167,10 @@ export default function Editor() {
     if (!form || form.status === 'archived') return
     const canPublish = form.status === 'draft' || Boolean(form.editing_version_id)
     if (!canPublish) return
-    const problems = publishProblems(form, questions)
-    if (problems.length) {
-      setMessage(problems.join('. '))
+    setShowValidation(true)
+    setMessage('')
+    setServerQuestionErrors({})
+    if (!form.title.trim() || !questions.length || questions.some(question => questionProblems(question).length)) {
       return
     }
 
@@ -142,12 +178,14 @@ export default function Editor() {
     setMessage('')
     setError('')
     const versionId = form.editing_version_id
+    let submittedQuestions = questions
     try {
       const updated = versionId
         ? await api.updateVersion(form, versionId, questions)
         : await api.updateForm(form, questions)
       setForm(updated)
       setQuestions(updated.questions)
+      submittedQuestions = updated.questions
       let result: Awaited<ReturnType<typeof api.publish>> | undefined
       for (const retryDelay of [0, 150, 350]) {
         if (retryDelay) await delay(retryDelay)
@@ -180,6 +218,7 @@ export default function Editor() {
         draft_version: null,
         editing_version_id: null,
       })
+      setShowValidation(false)
       setMessage(versionId ? 'Новая версия опубликована' : 'Форма опубликована')
     } catch (errorValue) {
       if (errorValue instanceof ApiError && errorValue.code === 'revision_conflict' && form) {
@@ -192,7 +231,7 @@ export default function Editor() {
           setMessage(formatApiError(reloadError))
         }
       } else {
-        setMessage(formatApiError(errorValue))
+        showRequestError(errorValue, submittedQuestions)
       }
     } finally {
       setSaving(false)
@@ -290,6 +329,17 @@ export default function Editor() {
   const readOnly = form.status === 'archived' || (form.status === 'published' && !form.editing_version_id)
   const canEdit = !readOnly
   const publicPath = form.status === 'published' ? safePublicPath(form.public_path) : null
+  const titleError = canEdit && showValidation && !form.title.trim()
+  const emptyQuestionsError = canEdit && showValidation && !questions.length
+
+  function errorsForQuestion(question: Question): string[] {
+    if (readOnly) return []
+    const serverError = serverQuestionErrors[question.id]
+    return [...new Set([
+      ...(showValidation ? questionProblems(question) : []),
+      ...(serverError?.question === question ? serverError.messages : []),
+    ])]
+  }
 
   function updateQuestion(question: Question) {
     setQuestions(current => current.map(item => (item.id === question.id ? question : item)))
@@ -380,8 +430,13 @@ export default function Editor() {
               maxLength={200}
               disabled={readOnly}
               placeholder="Название формы"
+              aria-invalid={Boolean(titleError)}
+              aria-describedby={titleError ? 'form-title-error' : undefined}
               onChange={event => setForm({ ...form, title: event.target.value })}
             />
+            {titleError && (
+              <p className="editor-validation" id="form-title-error" role="alert">Укажите название формы</p>
+            )}
             <textarea
               className="form-description"
               value={form.description}
@@ -399,12 +454,16 @@ export default function Editor() {
           {questions.length === 0 && (
             <div className="small-empty">В форме пока нет вопросов. Добавьте первый, чтобы начать.</div>
           )}
+          {emptyQuestionsError && (
+            <p className="editor-validation" role="alert">Добавьте хотя бы один вопрос</p>
+          )}
           {questions.map((question, index) => (
             <QuestionEditor
               key={question.id}
               question={question}
               index={index}
               readOnly={readOnly}
+              errors={errorsForQuestion(question)}
               onChange={updateQuestion}
               onRemove={() => removeQuestion(question.id)}
               onMoveUp={() => moveQuestion(index, -1)}
