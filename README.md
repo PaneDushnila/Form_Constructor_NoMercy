@@ -7,6 +7,7 @@
 - [Документация API](backend/API.md)
 - [Подробная документация базы данных](backend/DATABASE.md)
 - [Backend: запуск и карта кода](backend/README.md)
+- [Frontend: запуск, устройство приложения и карта кода](frontend/README.md)
 - [Результаты аудита backend](backend/AUDIT.md)
 
 Документация API и базы данных разделена: внешний HTTP-контракт описан в `backend/API.md`, физическая схема, ограничения и миграции — в `backend/DATABASE.md`.
