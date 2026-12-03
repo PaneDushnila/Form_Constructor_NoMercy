@@ -30,9 +30,7 @@ def register_error_handlers(app: FastAPI) -> None:
         if "locked" not in original_message and "busy" not in original_message:
             return JSONResponse(
                 status_code=500,
-                content=_error_content(
-                    "internal_error", "Внутренняя ошибка сервера"
-                ),
+                content=_error_content("internal_error", "Внутренняя ошибка сервера"),
             )
         return JSONResponse(
             status_code=503,
@@ -43,9 +41,7 @@ def register_error_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(IntegrityError)
-    async def handle_integrity_error(
-        _: Request, __: IntegrityError
-    ) -> JSONResponse:
+    async def handle_integrity_error(_: Request, __: IntegrityError) -> JSONResponse:
         return JSONResponse(
             status_code=409,
             content=_error_content(
@@ -55,9 +51,7 @@ def register_error_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(SQLAlchemyError)
-    async def handle_database_error(
-        _: Request, __: SQLAlchemyError
-    ) -> JSONResponse:
+    async def handle_database_error(_: Request, __: SQLAlchemyError) -> JSONResponse:
         return JSONResponse(
             status_code=500,
             content=_error_content("internal_error", "Внутренняя ошибка сервера"),

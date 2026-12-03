@@ -1,4 +1,8 @@
 import pytest
+from sqlalchemy import delete, insert, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
 from app.db import (
     Answer,
     AnswerOption,
@@ -9,9 +13,6 @@ from app.db import (
     SubmissionIdempotency,
     new_uuid,
 )
-from sqlalchemy import delete, insert, select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
 
 
 # Both options exist; only one belongs to the question answered in the submission.

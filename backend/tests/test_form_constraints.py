@@ -1,8 +1,9 @@
 import pytest
-from app.db import Form, Question, QuestionOption, new_uuid, utc_now
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+
+from app.db import Form, Question, QuestionOption, new_uuid, utc_now
 
 
 # Each change independently violates a rule on an otherwise valid draft.

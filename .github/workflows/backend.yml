@@ -20,7 +20,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: backend/requirements-dev.txt
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
 
       - name: Install dependencies
         run: python -m pip install -r requirements-dev.txt
@@ -31,8 +33,12 @@ jobs:
       - name: Check formatting
         run: ruff format --check app tests migrations
 
-      - name: Check migrations
-        run: alembic check
+      - name: Apply and check migrations
+        env:
+          DATABASE_URL: sqlite:///${{ runner.temp }}/ci.db
+        run: |
+          alembic upgrade head
+          alembic check
 
       - name: Run tests
         run: python -m pytest -q

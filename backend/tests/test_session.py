@@ -2,13 +2,14 @@ from contextlib import closing
 from datetime import datetime
 from uuid import UUID
 
-import app.db.session as db_session
 import pytest
-from app.db import Author, Form, Question, QuestionOption, utc_now
 from sqlalchemy import inspect, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
+
+import app.db.session as db_session
+from app.db import Author, Form, Question, QuestionOption, utc_now
 
 
 # Foreign keys and busy_timeout must apply to each connection, not just the first.
