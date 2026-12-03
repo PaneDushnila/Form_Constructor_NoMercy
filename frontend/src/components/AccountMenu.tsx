@@ -30,7 +30,15 @@ export default function AccountMenu() {
     setError('')
     try {
       await api.logout()
-      setProfile(null)
+      setProfile({
+        author_id: null,
+        authenticated: false,
+        mode: 'anonymous',
+        username: null,
+        display_name: null,
+        created_at: null,
+        active_sessions: 0,
+      })
       await navigate('/forms')
       return true
     } catch (errorValue) {

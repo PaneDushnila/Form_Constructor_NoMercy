@@ -22,6 +22,10 @@ venv/
 frontend/node_modules/
 frontend/dist/
 frontend/*.tsbuildinfo
+frontend/.playwright-browsers/
+frontend/.e2e-data/
+frontend/playwright-report/
+frontend/test-results/
 
 # Legacy nested working copy used by the previous local setup
 Form_Constructor_NoMercy-api/

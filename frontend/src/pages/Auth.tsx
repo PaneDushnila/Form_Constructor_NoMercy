@@ -14,6 +14,15 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const [sending, setSending] = useState(false)
   const isRegister = mode === 'register'
 
+  async function waitForAccountSession() {
+    for (const delay of [0, 100, 250, 500]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+      const profile = await api.me()
+      if (profile.authenticated) return
+    }
+    throw new Error('Не удалось подтвердить вход. Повторите попытку.')
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault()
     setError('')
@@ -30,6 +39,7 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
       } else {
         await api.login(username, password)
       }
+      await waitForAccountSession()
       const target = location.state?.from?.pathname || '/forms'
       navigate(target, { replace: true })
     } catch (errorValue) {

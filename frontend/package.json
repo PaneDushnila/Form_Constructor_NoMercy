@@ -9,7 +9,11 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:e2e": "tsc -p tsconfig.e2e.json && node e2e/cli.mjs test",
+    "test:e2e:ui": "npm run test:e2e -- --ui",
+    "test:e2e:install": "node e2e/cli.mjs install chromium",
+    "test:e2e:report": "node e2e/cli.mjs show-report"
   },
   "dependencies": {
     "react": "19.3.1",
@@ -17,9 +21,12 @@
     "react-router-dom": "7.18.7"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "20.19.43",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
+    "csv-parse": "7.0.3",
     "typescript": "7.0.2",
     "vite": "8.4.0"
   }
