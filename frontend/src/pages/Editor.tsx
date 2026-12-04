@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Link, useBlocker, useNavigate, useParams } from 'react-router-dom'
 import { api, ApiError, formatApiError, safePublicPath } from '../api/client'
-import type { Form, Question, QuestionType } from '../api/types'
+import type { Form, FormFlow, Question, QuestionType } from '../api/types'
 import { ErrorState, Loading } from '../components/AsyncState'
 import QuestionEditor from '../components/QuestionEditor'
 import { useChangesGuard, type GuardedAction } from '../components/UnsavedChangesContext'
 import UnsavedChangesDialog from '../components/UnsavedChangesDialog'
 import { copyText } from '../utils/clipboard'
+import { flowProblems } from '../utils/formFlow'
 
 const MAX_QUESTIONS = 100
+const GraphEditor = lazy(() => import('../components/GraphEditor'))
 
 const makeQuestion = (type: QuestionType = 'text'): Question => ({
   id: crypto.randomUUID(),
@@ -33,6 +35,7 @@ function editableContent(form: Form, questions: Question[]): string {
   return JSON.stringify({
     title: form.title,
     description: form.description,
+    flow: form.flow,
     questions: questions.map(question => ({
       id: question.id,
       type: question.type,
@@ -98,6 +101,7 @@ export default function Editor() {
   const [error, setError] = useState('')
   const [reloadToken, setReloadToken] = useState(0)
   const [showValidation, setShowValidation] = useState(false)
+  const [view, setView] = useState<'list' | 'graph'>('list')
   const [serverQuestionErrors, setServerQuestionErrors] = useState<
     Record<string, { question: Question; messages: string[] }>
   >({})
@@ -207,6 +211,7 @@ export default function Editor() {
     setError('')
     setMessage('')
     setShowValidation(false)
+    setView('list')
     setServerQuestionErrors({})
     api
       .getForm(formId, controller.signal)
@@ -251,6 +256,13 @@ export default function Editor() {
     if (!form || form.status === 'archived' || (form.status === 'published' && !form.editing_version_id)) {
       return false
     }
+    const graphErrors = flowProblems(form.flow, questions)
+    if (graphErrors.length) {
+      setView('graph')
+      setMessage(graphErrors.join('. '))
+      setGuardError(graphErrors.join('. '))
+      return false
+    }
     setSaving(true)
     setMessage('')
     setError('')
@@ -286,6 +298,12 @@ export default function Editor() {
     setMessage('')
     setServerQuestionErrors({})
     if (!form.title.trim() || !questions.length || questions.some(question => questionProblems(question).length)) {
+      return
+    }
+    const graphErrors = flowProblems(form.flow, questions, true)
+    if (graphErrors.length) {
+      setView('graph')
+      setMessage(graphErrors.join('. '))
       return
     }
 
@@ -450,10 +468,53 @@ export default function Editor() {
 
   function updateQuestion(question: Question) {
     setQuestions(current => current.map(item => (item.id === question.id ? question : item)))
+    setForm(current => {
+      if (!current) return current
+      return {
+        ...current,
+        flow: {
+          ...current.flow,
+          steps: current.flow.steps.map(step => step.source !== question.id ? step : {
+            ...step,
+            rules: step.rules.filter(rule => rule.kind === 'option'
+              ? (question.type === 'single_choice' || question.type === 'multiple_choice') && question.options.some(option => option.id === rule.option_id)
+              : question.type === 'rating' && rule.rating_value != null && rule.rating_value >= (question.rating_min ?? 0) && rule.rating_value <= (question.rating_max ?? 10)),
+          }),
+        },
+      }
+    })
   }
 
   function removeQuestion(questionId: string) {
     setQuestions(current => current.filter(question => question.id !== questionId))
+    setForm(current => {
+      if (!current) return current
+      const layout = { ...current.flow.layout }
+      delete layout[questionId]
+      return {
+        ...current,
+        flow: {
+          layout,
+          steps: current.flow.steps
+            .filter(step => step.source !== questionId)
+            .map(step => ({
+              ...step,
+              default_target: step.default_target === questionId ? null : step.default_target,
+              rules: step.rules.filter(rule => rule.target !== questionId),
+            })),
+        },
+      }
+    })
+  }
+
+  function updateFlow(flow: FormFlow) {
+    setForm(current => current ? { ...current, flow } : current)
+  }
+
+  function addQuestion(): string {
+    const question = makeQuestion()
+    setQuestions(current => [...current, question])
+    return question.id
   }
 
   function moveQuestion(index: number, direction: -1 | 1) {
@@ -525,7 +586,7 @@ export default function Editor() {
         </div>
       </div>
 
-      <div className="editor-layout">
+      <div className={`editor-layout${view === 'graph' ? ' graph-layout' : ''}`}>
         <fieldset className="editor-main" disabled={busy} aria-label="Редактор формы">
           <div className="editor-intro">
             <span className={`status ${form.status} ${form.collection_status}`}>
@@ -559,15 +620,21 @@ export default function Editor() {
 
           <div className="questions-heading">
             <h2>Вопросы</h2>
-            <span>{questions.length} из {MAX_QUESTIONS}</span>
+            <div className="editor-view-controls">
+              <span>{questions.length} из {MAX_QUESTIONS}</span>
+              <div role="group" aria-label="Режим редактора">
+                <button className={`button compact ${view === 'list' ? 'primary' : 'secondary'}`} type="button" aria-pressed={view === 'list'} onClick={() => setView('list')}>Список</button>
+                <button className={`button compact ${view === 'graph' ? 'primary' : 'secondary'}`} type="button" aria-pressed={view === 'graph'} onClick={() => setView('graph')}>Граф</button>
+              </div>
+            </div>
           </div>
-          {questions.length === 0 && (
+          {view === 'list' && questions.length === 0 && (
             <div className="small-empty">В форме пока нет вопросов. Добавьте первый, чтобы начать.</div>
           )}
           {emptyQuestionsError && (
             <p className="editor-validation" role="alert">Добавьте хотя бы один вопрос</p>
           )}
-          {questions.map((question, index) => (
+          {view === 'list' ? questions.map((question, index) => (
             <QuestionEditor
               key={question.id}
               question={question}
@@ -580,20 +647,34 @@ export default function Editor() {
               onMoveDown={() => moveQuestion(index, 1)}
               canMoveDown={index < questions.length - 1}
             />
-          ))}
-          {canEdit && (
+          )) : (
+            <Suspense fallback={<Loading />}>
+              <GraphEditor
+                questions={questions}
+                flow={form.flow}
+                readOnly={readOnly || busy}
+                errors={errorsForQuestion}
+                onFlowChange={updateFlow}
+                onQuestionChange={updateQuestion}
+                onRemoveQuestion={removeQuestion}
+                onMoveQuestion={moveQuestion}
+                onAddQuestion={addQuestion}
+              />
+            </Suspense>
+          )}
+          {view === 'list' && canEdit && (
             <button
               className="add-question"
               type="button"
               disabled={questions.length >= MAX_QUESTIONS || busy}
-              onClick={() => setQuestions(current => [...current, makeQuestion()])}
+              onClick={addQuestion}
             >
               {questions.length >= MAX_QUESTIONS ? 'Достигнут лимит вопросов' : '+ Добавить вопрос'}
             </button>
           )}
         </fieldset>
 
-        <aside className="editor-aside">
+        {view === 'list' && <aside className="editor-aside">
           <div className="side-card">
             <p className="eyebrow">Версии и ответы</p>
             <h3>{form.published_version ? `Опубликована версия v${form.published_version}` : 'Первая публикация'}</h3>
@@ -615,7 +696,7 @@ export default function Editor() {
               </div>
             </div>
           )}
-        </aside>
+        </aside>}
       </div>
       <UnsavedChangesDialog
         open={blocker.state === 'blocked' || pendingAction !== null}

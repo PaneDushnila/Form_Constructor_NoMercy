@@ -105,6 +105,7 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 | `updated_at` | `VARCHAR(27)` | нет | Время последнего изменения. |
 | `published_at` | `VARCHAR(27)` | да | Время первой публикации; `NULL` у черновика. |
 | `archived_at` | `VARCHAR(27)` | да | Время архивирования; архивная форма недоступна публично, результаты не удаляются. |
+| `flow_json` | `TEXT` | нет | JSON переходов черновика и координат узлов; по умолчанию пустой граф с последовательным прохождением. |
 
 `ck_forms_publication_state` не допускает рассогласованные состояния:
 
@@ -124,6 +125,7 @@ UUID и даты хранятся как `TEXT`. UUID генерируются �
 | `version_number` | `INTEGER` | нет | Номер публикации, уникален внутри формы. |
 | `state` | `VARCHAR(9)` | нет | `draft` или `published`. |
 | `title`, `description` | `TEXT` | нет | Неизменяемый snapshot метаданных версии. |
+| `flow_json` | `TEXT` | нет | Snapshot переходов и координат узлов данной версии. |
 | `created_at`, `published_at` | `VARCHAR(27)` | `published_at` да | Времена создания и публикации. |
 
 ### 3.5. `questions`
@@ -317,6 +319,7 @@ Login выполняет то же создание `author_sessions` тольк
 3. `0003_form_lifecycle_and_versions` — состояние сбора, архивирование, `form_versions`, привязка вопросов и ответов к версии, backfill существующих форм в v1 и индексы version-aware запросов.
 4. `0004_author_accounts_and_sessions` — optional account-поля у `authors`, отзыв anonymous-сессий и таблица `author_sessions` с FK, UQ и индексами.
 5. `0005_submission_respondent_name` — необязательное имя респондента в `submissions`.
+6. `0006_form_flow` — JSON-граф переходов у формы и каждой версии; существующим строкам назначается последовательное прохождение.
 
 Ограничения SQLite часто требуют `batch_alter_table(..., recreate="always")`; миграцию нужно проверять на копии данных. Не изменяйте уже применённый файл миграции — создавайте новую ревизию.
 

@@ -23,6 +23,7 @@ from app.db import (
 )
 from app.db.dependencies import new_session_expiration
 from app.schemas.forms import FormCreateRequest, FormUpdateRequest, QuestionInput
+from app.services.flow import flow_problems, load_flow, remap_flow
 
 PUBLIC_PATH_PREFIX = "/f/"
 
@@ -108,6 +109,9 @@ def form_data(form: Form) -> dict[str, Any]:
         if editing_version is not None and editing_version.state == "draft"
         else None,
         "questions": _questions_data(questions),
+        "flow": load_flow(
+            editing_version.flow_json if editing_version else form.flow_json
+        ),
     }
 
 
@@ -375,13 +379,25 @@ def replace_form(
     draft = _draft_version(form)
     version_id = draft.id if draft else None
     _check_entity_ids(db, form_id, payload.questions, version_id)
+    flow_errors = flow_problems(payload.flow, payload.questions)
+    if flow_errors:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_flow",
+                "message": "Проверьте переходы между вопросами",
+                "details": flow_errors,
+            },
+        )
     changed_at = utc_now()
     if draft is None:
         form.title = payload.title
         form.description = payload.description
+        form.flow_json = payload.flow.model_dump_json()
     else:
         draft.title = payload.title
         draft.description = payload.description
+        draft.flow_json = payload.flow.model_dump_json()
     form.revision += 1
     form.updated_at = changed_at
     _replace_questions(db, form_id, payload.questions, version_id)
@@ -435,6 +451,7 @@ def _version_response(version: FormVersion) -> dict[str, Any]:
         "created_at": version.created_at,
         "published_at": version.published_at,
         "questions": _questions_data(list(version.questions)),
+        "flow": load_flow(version.flow_json),
     }
 
 
@@ -466,6 +483,7 @@ def _ensure_legacy_published_version(db: Session, form: Form) -> FormVersion:
         description=form.description,
         created_at=form.created_at,
         published_at=form.published_at or utc_now(),
+        flow_json=form.flow_json,
     )
     db.add(version)
     db.flush()
@@ -512,6 +530,7 @@ def publish_form(
     if draft is None:
         title, description, questions, _ = _content_source(form)
         problems = _publication_problems(title, questions)
+        flow = load_flow(form.flow_json)
     else:
         title, description, questions = (
             draft.title,
@@ -519,6 +538,14 @@ def publish_form(
             list(draft.questions),
         )
         problems = _publication_problems(title, questions)
+        flow = load_flow(draft.flow_json)
+    problems.extend(
+        flow_problems(
+            flow,
+            sorted(questions, key=lambda question: question.position),
+            require_reachable=True,
+        )
+    )
     if problems:
         raise HTTPException(
             status_code=422,
@@ -539,6 +566,7 @@ def publish_form(
             description=description,
             created_at=published_at,
             published_at=published_at,
+            flow_json=flow.model_dump_json(),
         )
         db.add(version)
         db.flush()
@@ -552,6 +580,7 @@ def publish_form(
     form.status = "published"
     form.title = title
     form.description = description
+    form.flow_json = flow.model_dump_json()
     form.revision += 1
     form.slug = form.slug or secrets.token_urlsafe(12)
     form.published_at = form.published_at or published_at
@@ -608,12 +637,22 @@ def create_version_draft(db: Session, form_id: str, author_id: str) -> dict[str,
         title=published.title,
         description=published.description,
         created_at=utc_now(),
+        flow_json=published.flow_json,
     )
     db.add(draft)
     db.flush()
+    question_ids = {source.id: new_uuid() for source in published.questions}
+    option_ids = {
+        option.id: new_uuid()
+        for source in published.questions
+        for option in source.options
+    }
+    draft.flow_json = remap_flow(
+        load_flow(published.flow_json), question_ids, option_ids
+    ).model_dump_json()
     for source in sorted(published.questions, key=lambda item: item.position):
         question = Question(
-            id=new_uuid(),
+            id=question_ids[source.id],
             form_id=form.id,
             version_id=draft.id,
             type=source.type,
@@ -627,7 +666,7 @@ def create_version_draft(db: Session, form_id: str, author_id: str) -> dict[str,
         for option in sorted(source.options, key=lambda item: item.position):
             db.add(
                 QuestionOption(
-                    id=new_uuid(),
+                    id=option_ids[option.id],
                     question_id=question.id,
                     label=option.label,
                     position=option.position,
@@ -683,8 +722,19 @@ def update_version(
         )
 
     _check_entity_ids(db, form_id, payload.questions, version_id)
+    flow_errors = flow_problems(payload.flow, payload.questions)
+    if flow_errors:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_flow",
+                "message": "Проверьте переходы между вопросами",
+                "details": flow_errors,
+            },
+        )
     draft.title = payload.title
     draft.description = payload.description
+    draft.flow_json = payload.flow.model_dump_json()
     form.revision += 1
     form.updated_at = utc_now()
     _replace_questions(db, form_id, payload.questions, version_id)
@@ -735,6 +785,13 @@ def publish_version(
             },
         )
     problems = _publication_problems(draft.title, list(draft.questions))
+    problems.extend(
+        flow_problems(
+            load_flow(draft.flow_json),
+            sorted(draft.questions, key=lambda question: question.position),
+            require_reachable=True,
+        )
+    )
     if problems:
         raise HTTPException(
             status_code=422,
@@ -750,6 +807,7 @@ def publish_version(
     draft.published_at = published_at
     form.title = draft.title
     form.description = draft.description
+    form.flow_json = draft.flow_json
     form.revision += 1
     form.updated_at = published_at
     form.published_at = form.published_at or published_at
@@ -862,4 +920,5 @@ def get_public_form(db: Session, slug: str) -> dict[str, Any]:
         if form.collection_status == "closed"
         else None,
         "questions": _questions_data(questions),
+        "flow": load_flow(published.flow_json if published else form.flow_json),
     }

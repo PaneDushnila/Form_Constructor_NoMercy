@@ -21,7 +21,9 @@ from app.db import (
     SubmissionIdempotency,
     utc_now,
 )
+from app.schemas.flow import FormFlow
 from app.schemas.public import SubmissionAnswerInput, SubmissionCreateRequest
+from app.services.flow import load_flow, next_question_id
 
 IDEMPOTENCY_TTL_HOURS = 24
 
@@ -89,8 +91,9 @@ def _published_form(
 
 
 def _validate_answers(
-    questions: list[Question], payload: SubmissionCreateRequest
+    questions: list[Question], payload: SubmissionCreateRequest, flow: FormFlow
 ) -> dict[str, SubmissionAnswerInput]:
+    questions = sorted(questions, key=lambda question: question.position)
     questions_by_id = {question.id: question for question in questions}
     answers_by_question: dict[str, SubmissionAnswerInput] = {}
     problems: list[dict[str, str]] = []
@@ -138,11 +141,35 @@ def _validate_answers(
                     {"path": f"{path}.rating_value", "code": "out_of_range"}
                 )
 
+    visited: set[str] = set()
+    current_id = questions[0].id if questions else None
+    while current_id is not None and current_id not in visited:
+        visited.add(current_id)
+        answer = answers_by_question.get(current_id)
+        current_id = next_question_id(
+            flow,
+            questions,
+            current_id,
+            {str(option_id) for option_id in answer.option_ids}
+            if answer and answer.option_ids
+            else None,
+            answer.rating_value if answer else None,
+        )
     for question in questions:
-        if question.required and question.id not in answers_by_question:
+        if (
+            question.id in visited
+            and question.required
+            and question.id not in answers_by_question
+        ):
             problems.append(
                 {"path": "answers", "code": f"required_question:{question.id}"}
             )
+    for answer in payload.answers:
+        if (
+            str(answer.question_id) in questions_by_id
+            and str(answer.question_id) not in visited
+        ):
+            problems.append({"path": "answers", "code": "unreachable_question"})
     if problems:
         raise _invalid_answers(problems)
     return answers_by_question
@@ -202,12 +229,14 @@ def create_submission(
     payload: SubmissionCreateRequest,
 ) -> tuple[dict[str, Any], bool]:
     form, version, questions = _published_form(db, slug)
-    _validate_answers(questions, payload)
+    flow = load_flow(version.flow_json if version else form.flow_json)
+    _validate_answers(questions, payload, flow)
     request_hash = _request_hash(payload)
 
     _begin_write_transaction(db)
     form, version, questions = _published_form(db, slug)
-    answers_by_question = _validate_answers(questions, payload)
+    flow = load_flow(version.flow_json if version else form.flow_json)
+    answers_by_question = _validate_answers(questions, payload, flow)
     storage_key = _storage_key(version.id if version else None, idempotency_key)
 
     cutoff = (datetime.now(UTC) - timedelta(hours=IDEMPOTENCY_TTL_HOURS)).strftime(

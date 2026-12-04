@@ -125,6 +125,7 @@ function updatePayload(form: Form, questions: Question[]): FormUpdateRequest {
     title: form.title,
     description: form.description,
     questions: questions.map(({ position: _position, ...question }) => question),
+    flow: form.flow,
   }
 }
 

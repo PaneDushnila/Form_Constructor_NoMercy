@@ -20,6 +20,25 @@ export type Question = {
 
 export type QuestionInput = Omit<Question, 'position'>
 
+export type FlowRule = {
+  id: string
+  kind: 'option' | 'rating_eq' | 'rating_gte' | 'rating_lte'
+  target: string | 'end'
+  option_id?: string | null
+  rating_value?: number | null
+}
+
+export type FlowStep = {
+  source: string
+  default_target?: string | 'end' | null
+  rules: FlowRule[]
+}
+
+export type FormFlow = {
+  steps: FlowStep[]
+  layout: Record<string, { x: number; y: number }>
+}
+
 export type Form = {
   id: string
   title: string
@@ -37,6 +56,7 @@ export type Form = {
   draft_version: number | null
   editing_version_id: string | null
   questions: Question[]
+  flow: FormFlow
 }
 
 export type FormListItem = {
@@ -66,10 +86,12 @@ export type FormUpdateRequest = {
   title: string
   description: string
   questions: QuestionInput[]
+  flow: FormFlow
 }
 
 export type PublicForm = Pick<Form, 'id' | 'title' | 'description' | 'questions'> & {
   collection_status?: CollectionStatus
+  flow: FormFlow
 }
 
 export type AnswerInput =
@@ -155,6 +177,7 @@ export type FormVersion = {
   created_at: string
   published_at: string | null
   questions: Question[]
+  flow: FormFlow
 }
 
 export type FormVersionListResponse = {

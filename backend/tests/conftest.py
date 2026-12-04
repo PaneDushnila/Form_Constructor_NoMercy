@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import Session
 
+from app.api import dependencies as api_dependencies
 from app.db import Author, Form, create_db_engine, utc_now
 from app.db.dependencies import get_db
 from app.main import app
@@ -53,6 +54,9 @@ def api_client(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[TestClient]:
     monkeypatch.setenv("APP_ORIGINS", "http://testserver")
+    # Rate limits are process-wide; each test should start with its own window.
+    with api_dependencies._rate_lock:
+        api_dependencies._rate_events.clear()
 
     def override_get_db() -> Iterator[Session]:
         with Session(db_engine, expire_on_commit=False) as session:

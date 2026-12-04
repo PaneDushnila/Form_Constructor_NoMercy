@@ -16,6 +16,7 @@
     "test:e2e:report": "node e2e/cli.mjs show-report"
   },
   "dependencies": {
+    "@xyflow/react": "13.0.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-router-dom": "7.18.7"

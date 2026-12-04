@@ -12,6 +12,8 @@ from pydantic import (
     model_validator,
 )
 
+from .flow import FormFlow
+
 
 class APIModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -59,6 +61,7 @@ class FormUpdateRequest(APIModel):
     title: str = Field(max_length=200)
     description: str = Field(default="", max_length=2_000)
     questions: list[QuestionInput] = Field(max_length=100)
+    flow: FormFlow = Field(default_factory=FormFlow)
 
     @model_validator(mode="after")
     def validate_question_ids(self) -> FormUpdateRequest:
@@ -115,6 +118,7 @@ class FormResponse(APIModel):
     draft_version: int | None
     editing_version_id: UUID | None
     questions: list[QuestionResponse]
+    flow: FormFlow = Field(default_factory=FormFlow)
 
 
 class FormListItem(APIModel):
@@ -160,6 +164,7 @@ class FormVersionResponse(APIModel):
     created_at: str
     published_at: str | None
     questions: list[QuestionResponse]
+    flow: FormFlow = Field(default_factory=FormFlow)
 
 
 class FormVersionListResponse(APIModel):

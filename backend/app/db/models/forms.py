@@ -56,6 +56,12 @@ class Form(Base):
     )
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
+    flow_json: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default='{"steps":[],"layout":{}}',
+        server_default='{"steps":[],"layout":{}}',
+    )
     status: Mapped[str] = mapped_column(String(9), nullable=False, default="draft")
     collection_status: Mapped[str] = mapped_column(
         String(6), nullable=False, default="open"
@@ -106,6 +112,12 @@ class FormVersion(Base):
     state: Mapped[str] = mapped_column(String(9), nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
+    flow_json: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default='{"steps":[],"layout":{}}',
+        server_default='{"steps":[],"layout":{}}',
+    )
     created_at: Mapped[str] = mapped_column(String(27), nullable=False, default=utc_now)
     published_at: Mapped[str | None] = mapped_column(String(27), nullable=True)
 

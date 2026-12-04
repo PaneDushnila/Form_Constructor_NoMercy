@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import Field, StrictInt, field_validator, model_validator
 
+from .flow import FormFlow
 from .forms import APIModel, QuestionResponse
 
 
@@ -14,6 +15,7 @@ class PublicFormResponse(APIModel):
     description: str
     collection_status: Literal["open", "closed"] | None = None
     questions: list[QuestionResponse]
+    flow: FormFlow = Field(default_factory=FormFlow)
 
 
 class SubmissionAnswerInput(APIModel):

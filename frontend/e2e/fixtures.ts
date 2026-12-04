@@ -56,7 +56,7 @@ export class FormApi {
     const path = `/api/v1/forms/${form.id}${form.editing_version_id ? `/versions/${form.editing_version_id}` : ''}`
     const updated = await this.json<Form>(await this.request.put(path, {
       headers: { Origin: this.origin },
-      data: { revision: form.revision, title, description: form.description, questions: questions.map(question => ({ id: question.id, type: question.type, title: question.title, required: question.required, options: question.options, rating_min: question.rating_min, rating_max: question.rating_max })) },
+      data: { revision: form.revision, title, description: form.description, flow: form.flow, questions: questions.map(question => ({ id: question.id, type: question.type, title: question.title, required: question.required, options: question.options, rating_min: question.rating_min, rating_max: question.rating_max })) },
     }))
     return this.waitForForm(form.id, current => current.revision === updated.revision && current.title === title)
   }

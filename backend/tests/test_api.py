@@ -158,7 +158,14 @@ def test_complete_form_submission_and_results(api_client: TestClient) -> None:
     public_form = client.get(f"/api/v1/public/forms/{slug}")
     assert public_form.status_code == 200
     assert public_form.json()["title"] == "Product feedback"
-    assert set(public_form.json()) == {"id", "title", "description", "questions"}
+    assert set(public_form.json()) == {
+        "id",
+        "title",
+        "description",
+        "questions",
+        "flow",
+    }
+    assert public_form.json()["flow"] == {"steps": [], "layout": {}}
 
     answers = {
         "respondent_name": "Алексей",
@@ -404,7 +411,7 @@ def test_request_logs_exclude_submission_and_session_secrets(
     assert len(messages) == 1
     log_entry = json.loads(messages[0])
     assert log_entry["status_code"] == 201
-    assert log_entry["route"] == "/public/forms/{slug}/submissions"
+    assert log_entry["route"] == "/api/v1/public/forms/{slug}/submissions"
     assert "private respondent answer" not in messages[0]
     assert idempotency_key not in messages[0]
     assert session_token not in messages[0]

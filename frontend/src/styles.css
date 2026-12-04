@@ -15,6 +15,19 @@
 .unsaved-dialog-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin-top:24px}
 @media(max-width:600px){.unsaved-dialog-actions{flex-direction:column}.unsaved-dialog-actions .button{width:100%}}
 .results-actions{display:flex;align-items:flex-end;flex-wrap:wrap;gap:12px}
+.editor-view-controls{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.editor-view-controls>div{display:flex;gap:6px}
+.editor-layout.graph-layout{grid-template-columns:minmax(0,1fr)}
+.graph-editor{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:18px;align-items:start}
+.graph-canvas{height:700px;min-width:0;border:1px solid #e7eaf0;border-radius:16px;background:#fff;overflow:hidden}
+.graph-inspector{min-width:0}.graph-inspector>.eyebrow{margin-bottom:10px}.graph-inspector .question-editor{padding:18px}
+.graph-node-label{display:grid;gap:4px;text-align:left;min-width:150px;max-width:210px;white-space:normal;overflow-wrap:anywhere}.graph-node-label strong{font-size:13px}.graph-node-label span{font-size:11px;color:#778197}
+.graph-canvas .react-flow__node{border-radius:10px;border-color:#cdd3e0;box-shadow:0 6px 16px #24305018}.graph-canvas .react-flow__node.selected{border-color:#6156d9}.graph-canvas .graph-node-invalid{border-color:#df6176}
+.graph-canvas .react-flow__edges,.graph-canvas .react-flow__edge,.graph-canvas .react-flow__edge *{pointer-events:none!important}
+.graph-question-select{display:grid;gap:6px;margin-bottom:12px;color:#697489;font-size:12px;font-weight:700}.graph-question-select select{width:100%;padding:10px 12px;border:1px solid #dfe3ec;border-radius:9px;background:#fff;color:#3d4658}
+.graph-rules{padding:20px;border:1px solid #e7eaf0;border-radius:15px;background:#fff}.graph-rules h3{margin:0 0 7px}.graph-rules p{font-size:12px;margin:0 0 16px}
+.graph-rules label{display:grid;gap:6px;color:#697489;font-size:12px;font-weight:700}.graph-rules select,.graph-rules input{min-width:0;width:100%;padding:9px 10px;border:1px solid #dfe3ec;border-radius:8px;background:#fff;color:#3d4658;font-size:13px}
+.graph-rule{display:grid;gap:10px;padding:14px 0;border-top:1px solid #edf0f5}.graph-rule:first-of-type{margin-top:16px}.graph-rule strong{font-size:12px}.graph-condition{display:grid;grid-template-columns:minmax(0,1fr) 80px;gap:8px;align-items:end}.graph-rule-actions{display:flex;gap:5px;flex-wrap:wrap}.graph-rules>.button{margin-top:15px}.graph-inspector>.add-question{margin-top:15px}
+@media(max-width:900px){.graph-editor{grid-template-columns:1fr}.graph-canvas{height:520px}}
 .question-editor{background:#fff;border:1px solid #e7eaf0;border-radius:15px;padding:22px 24px;margin-bottom:14px;box-shadow:0 6px 20px #24305008}
 .question-editor.has-errors{border-color:#e5a0ad}
 .editor-validation,.answer-validation{margin:14px 0 0;padding:12px 14px;border-radius:9px;background:#fff1f3;color:#b43e55;font-size:13px}

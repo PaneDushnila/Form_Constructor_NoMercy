@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { buffer } from 'node:stream/consumers'
 import { parse } from 'csv-parse/sync'
+import type { QuestionInput } from '../src/api/types.ts'
 import { test, expect, allQuestionTypes, validAnswers } from './fixtures.ts'
 
 test('create, validate, publish and answer a form through the UI', async ({ page, api }) => {
@@ -168,4 +169,70 @@ test('registration, logout and login preserve form access', async ({ page, api }
   await page.locator('input[autocomplete="current-password"]').fill(password)
   await page.getByRole('button', { name: 'Войти', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Форма после входа' })).toBeVisible()
+})
+
+test('graph editor saves branching and public form follows the selected path', async ({ page, api }) => {
+  const choiceId = randomUUID()
+  const yesOption = randomUUID()
+  const noOption = randomUUID()
+  const yesId = randomUUID()
+  const noId = randomUUID()
+  const finalId = randomUUID()
+  const questions: QuestionInput[] = [
+    { id: choiceId, type: 'single_choice', title: 'Нужна помощь?', required: true, options: [{ id: yesOption, label: 'Да' }, { id: noOption, label: 'Нет' }], rating_min: null, rating_max: null },
+    { id: yesId, type: 'text', title: 'Опишите задачу', required: true, options: [], rating_min: null, rating_max: null },
+    { id: noId, type: 'text', title: 'Что понравилось?', required: true, options: [], rating_min: null, rating_max: null },
+    { id: finalId, type: 'text', title: 'Общий комментарий', required: true, options: [], rating_min: null, rating_max: null },
+  ]
+  const form = await api.createDraft('Опрос с ветвлением', questions)
+  await page.goto(`/forms/${form.id}/edit`)
+  await page.getByRole('button', { name: 'Граф', exact: true }).click()
+  await expect(page.locator('.react-flow__node')).toHaveCount(6)
+  await page.getByRole('combobox', { name: 'Обычный переход' }).selectOption(noId)
+  await page.getByRole('button', { name: '+ Добавить условие' }).click()
+  await page.getByRole('combobox', { name: 'Цель условия 1' }).selectOption(yesId)
+  await page.getByRole('combobox', { name: 'Выбрать вопрос' }).selectOption(yesId)
+  await page.getByRole('combobox', { name: 'Обычный переход' }).selectOption(finalId)
+  await page.locator(`.react-flow__node[data-id="${noId}"]`).click()
+  await expect(page.getByRole('combobox', { name: 'Выбрать вопрос' })).toHaveValue(noId)
+  const graphNode = page.locator(`.react-flow__node[data-id="${noId}"]`)
+  const bounds = await graphNode.boundingBox()
+  expect(bounds).not.toBeNull()
+  await page.mouse.move(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(bounds!.x + bounds!.width / 2 + 70, bounds!.y + bounds!.height / 2 + 20, { steps: 6 })
+  await page.mouse.up()
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(page.getByText('Сохранено', { exact: true })).toBeVisible()
+  await expect.poll(async () => (await api.get(form.id)).flow.steps.length).toBe(2)
+  await page.getByRole('button', { name: 'Опубликовать ↗' }).click()
+  await expect(page.getByText('Форма опубликована', { exact: true })).toBeVisible()
+  const published = await api.get(form.id)
+  expect(published.flow.steps[0].rules[0].option_id).toBe(yesOption)
+  expect(published.flow.layout[noId]).toBeDefined()
+
+  await page.goto(`/f/${published.slug}`)
+  await page.getByRole('radiogroup', { name: 'Нужна помощь?' }).getByRole('radio', { name: 'Да' }).check()
+  await expect(page.getByRole('region', { name: 'Опишите задачу' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Что понравилось?' })).toHaveCount(0)
+  await page.getByRole('textbox', { name: 'Опишите задачу' }).fill('Помогите с настройкой')
+  await page.getByRole('textbox', { name: 'Общий комментарий' }).fill('Спасибо')
+  await page.getByRole('radiogroup', { name: 'Нужна помощь?' }).getByRole('radio', { name: 'Нет' }).check()
+  await expect(page.getByRole('region', { name: 'Опишите задачу' })).toHaveCount(0)
+  await page.getByRole('radiogroup', { name: 'Нужна помощь?' }).getByRole('radio', { name: 'Да' }).check()
+  await expect(page.getByRole('textbox', { name: 'Опишите задачу' })).toHaveValue('')
+  await page.getByRole('textbox', { name: 'Опишите задачу' }).fill('Помогите с настройкой')
+  await page.getByRole('button', { name: 'Отправить ответы' }).click()
+  await expect(page.getByRole('heading', { name: 'Спасибо за ответ' })).toBeVisible()
+
+  await page.goto(`/f/${published.slug}`)
+  await page.getByRole('radiogroup', { name: 'Нужна помощь?' }).getByRole('radio', { name: 'Нет' }).check()
+  await expect(page.getByRole('region', { name: 'Опишите задачу' })).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'Что понравилось?' })).toBeVisible()
+  await page.getByRole('textbox', { name: 'Что понравилось?' }).fill('Скорость')
+  await page.getByRole('textbox', { name: 'Общий комментарий' }).fill('Отлично')
+  await page.getByRole('button', { name: 'Отправить ответы' }).click()
+  await expect(page.getByRole('heading', { name: 'Спасибо за ответ' })).toBeVisible()
+  const submissions = await api.submissions(form.id)
+  expect(submissions.total).toBe(2)
 })

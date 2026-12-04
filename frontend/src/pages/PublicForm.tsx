@@ -4,6 +4,7 @@ import { api, ApiError, formatApiError } from '../api/client'
 import type { AnswerInput, ApiErrorDetail, PublicForm } from '../api/types'
 import QuestionInput, { type AnswerValue } from '../components/QuestionInput'
 import { ErrorState, Loading } from '../components/AsyncState'
+import { visibleQuestions } from '../utils/formFlow'
 
 function isEmptyAnswer(value: AnswerValue | undefined): boolean {
   return (
@@ -97,7 +98,12 @@ export default function PublicFormPage() {
   }
 
   function updateAnswer(questionId: string, value: AnswerValue) {
-    setAnswers(current => ({ ...current, [questionId]: value }))
+    setAnswers(current => {
+      const next = { ...current, [questionId]: value }
+      if (!form) return next
+      const visible = new Set(visibleQuestions(form.questions, form.flow, next).map(question => question.id))
+      return Object.fromEntries(Object.entries(next).filter(([id]) => visible.has(id)))
+    })
     setServerAnswerErrors(current => {
       const next = { ...current }
       delete next[questionId]
@@ -157,14 +163,15 @@ export default function PublicFormPage() {
     setError('')
     setShowValidation(true)
 
-    const missing = form.questions.some(question =>
+    const shownQuestions = visibleQuestions(form.questions, form.flow, answers)
+    const missing = shownQuestions.some(question =>
       question.required && isEmptyAnswer(answers[question.id]),
     )
     if (missing) {
       return
     }
 
-    const payload = form.questions.flatMap((question): AnswerInput[] => {
+    const payload = shownQuestions.flatMap((question): AnswerInput[] => {
       const value = answers[question.id]
       if (isEmptyAnswer(value)) return []
       if (question.type === 'text' && typeof value === 'string') {
@@ -222,6 +229,7 @@ export default function PublicFormPage() {
       </main>
     )
   }
+  const shownQuestions = visibleQuestions(form.questions, form.flow, answers)
 
   return (
     <main className="public-wrap">
@@ -249,7 +257,7 @@ export default function PublicFormPage() {
         </div>
         {error && <div className="inline-error" role="alert">{error}</div>}
         {closed && <div className="closed-notice" role="status">Сбор ответов по этой форме закрыт.</div>}
-        {form.questions.map((question, index) => {
+        {shownQuestions.map((question, index) => {
           const errors = [...new Set([
             ...(showValidation && question.required && isEmptyAnswer(answers[question.id])
               ? [requiredAnswerMessage]
