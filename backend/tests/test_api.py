@@ -441,6 +441,9 @@ def test_request_logs_exclude_submission_and_session_secrets(
     log_entry = json.loads(messages[0])
     assert log_entry["status_code"] == 201
     assert log_entry["route"] == "/api/v1/public/forms/{slug}/submissions"
+    assert log_entry["request_count"] >= 1
+    assert log_entry["route_request_count"] >= 1
+    assert log_entry["route_avg_duration_ms"] >= 0
     assert "private respondent answer" not in messages[0]
     assert idempotency_key not in messages[0]
     assert session_token not in messages[0]

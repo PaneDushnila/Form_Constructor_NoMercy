@@ -17,6 +17,7 @@ venv/
 *.db
 *.db-shm
 *.db-wal
+user_actions.log*
 
 # Frontend dependencies and build output
 frontend/node_modules/
