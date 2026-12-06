@@ -80,6 +80,21 @@ def _route_template(request: Request) -> str:
             if match == Match.FULL:
                 route = candidate
                 break
+    if route is None:
+        # A body-limit middleware can reject a request before Starlette attaches
+        # a route. Match the path template directly; newer Starlette versions
+        # may interpret root_path differently for this pre-routing scope.
+        path = request.scope.get("path", "")
+        for candidate in app.router.routes:
+            path_regex = getattr(candidate, "path_regex", None)
+            methods = getattr(candidate, "methods", None)
+            if (
+                path_regex is not None
+                and path_regex.fullmatch(path)
+                and (methods is None or request.method in methods)
+            ):
+                route = candidate
+                break
     path = getattr(route, "path", None)
     if path is None:
         return "unmatched"
