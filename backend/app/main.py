@@ -37,19 +37,30 @@ app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=_max_body_bytes())
 logger = logging.getLogger("app.http")
 
 
+def _route_template(request: Request) -> str:
+    route = request.scope.get("route")
+    path = getattr(route, "path", None)
+    if path is None:
+        return "unmatched"
+    prefix = api_router.prefix
+    request_path = request.scope.get("path", "")
+    if request_path.startswith(f"{prefix}/") and not path.startswith(f"{prefix}/"):
+        return f"{prefix}{path}"
+    return path
+
+
 def _log_request(
     request: Request,
     status_code: int,
     started_at: float,
 ) -> None:
-    route = request.scope.get("route")
     logger.info(
         json.dumps(
             {
                 "event": "http_request",
                 "timestamp": datetime.now(UTC).isoformat(),
                 "method": request.method,
-                "route": getattr(route, "path", "unmatched"),
+                "route": _route_template(request),
                 "status_code": status_code,
                 "duration_ms": round((perf_counter() - started_at) * 1_000, 2),
             },

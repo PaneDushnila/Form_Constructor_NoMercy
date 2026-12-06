@@ -2,16 +2,38 @@ from __future__ import annotations
 
 import json
 import logging
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db import Answer, Form, Submission
+from app.main import _route_template
 
 ORIGIN = {"Origin": "http://testserver"}
+
+
+@pytest.mark.parametrize(
+    "route_path",
+    [
+        "/public/forms/{slug}/submissions",
+        "/api/v1/public/forms/{slug}/submissions",
+    ],
+)
+def test_log_route_template_includes_api_prefix(route_path: str) -> None:
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/public/forms/example/submissions",
+            "route": SimpleNamespace(path=route_path),
+        }
+    )
+    assert _route_template(request) == "/api/v1/public/forms/{slug}/submissions"
 
 
 def _create_published_form(client: TestClient) -> tuple[str, str, dict[str, str]]:
