@@ -19,13 +19,12 @@ export function updateStep(flow: FormFlow, step: FlowStep): FormFlow {
 export function nextQuestionId(
   questions: Question[], flow: FormFlow, sourceId: string, value: AnswerValue | undefined,
 ): string | null {
-  const index = questions.findIndex(question => question.id === sourceId)
   const step = stepFor(flow, sourceId)
   for (const rule of step.rules) {
     if (matches(rule, value)) return rule.target === 'end' ? null : rule.target
   }
   if (step.default_target != null) return step.default_target === 'end' ? null : step.default_target
-  return questions[index + 1]?.id ?? null
+  return null
 }
 
 function matches(rule: FlowRule, value: AnswerValue | undefined): boolean {
@@ -102,8 +101,7 @@ export function flowProblems(flow: FormFlow, questions: Question[], requireReach
     if (reachable.has(id)) continue
     reachable.add(id)
     const step = stepFor(flow, id)
-    const index = positions.get(id)!
-    const defaultTarget = step.default_target ?? questions[index + 1]?.id
+    const defaultTarget = step.default_target
     if (defaultTarget && defaultTarget !== 'end') stack.push(defaultTarget)
     for (const rule of step.rules) if (rule.target !== 'end') stack.push(rule.target)
   }

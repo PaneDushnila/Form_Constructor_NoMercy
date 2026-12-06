@@ -112,7 +112,7 @@ test('downloads full CSV for the selected version and preserves older answers', 
   const oldVersion = (await api.versions(first.id)).items.find(version => version.version_number === 1)!
   const draft = await api.createVersion(first.id)
   const nextQuestion = { id: randomUUID(), type: 'text' as const, title: 'Новый вопрос', required: true, options: [], rating_min: null, rating_max: null }
-  const latest = await api.publish(await api.save(draft, 'Вторая версия', [nextQuestion]))
+  const latest = await api.publish(await api.save(draft, 'Вторая версия', [nextQuestion], { steps: [], layout: {} }))
   await api.submit(latest, validAnswers(latest, 'Новый ответ'))
   await page.goto(`/forms/${first.id}/results`)
   await expect(page.getByRole('combobox', { name: 'Версия результатов' })).toBeVisible()
@@ -184,15 +184,25 @@ test('graph editor saves branching and public form follows the selected path', a
     { id: noId, type: 'text', title: 'Что понравилось?', required: true, options: [], rating_min: null, rating_max: null },
     { id: finalId, type: 'text', title: 'Общий комментарий', required: true, options: [], rating_min: null, rating_max: null },
   ]
-  const form = await api.createDraft('Опрос с ветвлением', questions)
+  const form = await api.createDraft('Опрос с ветвлением', questions, { steps: [], layout: {} })
   await page.goto(`/forms/${form.id}/edit`)
   await page.getByRole('button', { name: 'Граф', exact: true }).click()
-  await expect(page.locator('.react-flow__node')).toHaveCount(6)
-  await page.getByRole('combobox', { name: 'Обычный переход' }).selectOption(noId)
-  await page.getByRole('button', { name: '+ Добавить условие' }).click()
-  await page.getByRole('combobox', { name: 'Цель условия 1' }).selectOption(yesId)
-  await page.getByRole('combobox', { name: 'Выбрать вопрос' }).selectOption(yesId)
-  await page.getByRole('combobox', { name: 'Обычный переход' }).selectOption(finalId)
+  await expect(page.locator('.react-flow__node')).toHaveCount(5)
+  await page.locator('.graph-canvas').scrollIntoViewIfNeeded()
+  async function connect(sourceSelector: string, targetId: string) {
+    const sourceBounds = await page.locator(sourceSelector).boundingBox()
+    const targetBounds = await page.locator(`.react-flow__node[data-id="${targetId}"] .graph-input-handle`).boundingBox()
+    expect(sourceBounds).not.toBeNull()
+    expect(targetBounds).not.toBeNull()
+    await page.mouse.move(sourceBounds!.x + sourceBounds!.width / 2, sourceBounds!.y + sourceBounds!.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(targetBounds!.x + targetBounds!.width / 2, targetBounds!.y + targetBounds!.height / 2, { steps: 12 })
+    await page.mouse.up()
+  }
+  await connect(`.react-flow__node[data-id="${choiceId}"] .graph-choice-output:nth-child(1) .react-flow__handle`, yesId)
+  await connect(`.react-flow__node[data-id="${choiceId}"] .graph-choice-output:nth-child(2) .react-flow__handle`, noId)
+  await connect(`.react-flow__node[data-id="${yesId}"] .graph-default-output .react-flow__handle`, finalId)
+  await connect(`.react-flow__node[data-id="${noId}"] .graph-default-output .react-flow__handle`, finalId)
   await page.locator(`.react-flow__node[data-id="${noId}"]`).click()
   await expect(page.getByRole('combobox', { name: 'Выбрать вопрос' })).toHaveValue(noId)
   const graphNode = page.locator(`.react-flow__node[data-id="${noId}"]`)
@@ -204,11 +214,13 @@ test('graph editor saves branching and public form follows the selected path', a
   await page.mouse.up()
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(page.getByText('Сохранено', { exact: true })).toBeVisible()
-  await expect.poll(async () => (await api.get(form.id)).flow.steps.length).toBe(2)
+  await expect.poll(async () => (await api.get(form.id)).flow.steps.length).toBe(3)
   await page.getByRole('button', { name: 'Опубликовать ↗' }).click()
   await expect(page.getByText('Форма опубликована', { exact: true })).toBeVisible()
   const published = await api.get(form.id)
-  expect(published.flow.steps[0].rules[0].option_id).toBe(yesOption)
+  expect(published.flow.steps[0].rules.map(rule => rule.option_id)).toEqual([yesOption, noOption])
+  expect(published.flow.steps.find(step => step.source === yesId)?.default_target).toBe(finalId)
+  expect(published.flow.steps.find(step => step.source === noId)?.default_target).toBe(finalId)
   expect(published.flow.layout[noId]).toBeDefined()
 
   await page.goto(`/f/${published.slug}`)
@@ -235,4 +247,51 @@ test('graph editor saves branching and public form follows the selected path', a
   await expect(page.getByRole('heading', { name: 'Спасибо за ответ' })).toBeVisible()
   const submissions = await api.submissions(form.id)
   expect(submissions.total).toBe(2)
+})
+
+test('graph editor connects labeled choice outputs to one target', async ({ page, api }) => {
+  const choiceId = randomUUID()
+  const firstOption = randomUUID()
+  const secondOption = randomUUID()
+  const middleId = randomUUID()
+  const targetId = randomUUID()
+  const form = await api.createDraft('Граф с точками связи', [
+    { id: choiceId, type: 'single_choice', title: 'Выберите направление', required: true, options: [{ id: firstOption, label: 'Продажи' }, { id: secondOption, label: 'Поддержка' }], rating_min: null, rating_max: null },
+    { id: middleId, type: 'text', title: 'Промежуточный вопрос', required: false, options: [], rating_min: null, rating_max: null },
+    { id: targetId, type: 'text', title: 'Общий следующий шаг', required: false, options: [], rating_min: null, rating_max: null },
+  ], { steps: [], layout: {} })
+
+  await page.goto(`/forms/${form.id}/edit`)
+  await page.getByRole('button', { name: 'Граф', exact: true }).click()
+  const choiceNode = page.locator(`.react-flow__node[data-id="${choiceId}"]`)
+  await expect(choiceNode.locator('.graph-choice-output')).toHaveCount(2)
+  await expect(choiceNode.locator('.graph-choice-output').nth(0)).toContainText('Продажи')
+  await expect(choiceNode.locator('.graph-choice-output').nth(1)).toContainText('Поддержка')
+
+  await page.locator('.graph-canvas').scrollIntoViewIfNeeded()
+  const targetHandle = page.locator(`.react-flow__node[data-id="${targetId}"] .graph-input-handle`)
+  async function connectOutput(index: number) {
+    const sourceBounds = await choiceNode.locator('.graph-choice-output').nth(index).locator('.react-flow__handle').boundingBox()
+    const targetBounds = await targetHandle.boundingBox()
+    expect(sourceBounds).not.toBeNull()
+    expect(targetBounds).not.toBeNull()
+    await page.mouse.move(sourceBounds!.x + sourceBounds!.width / 2, sourceBounds!.y + sourceBounds!.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(targetBounds!.x + targetBounds!.width / 2, targetBounds!.y + targetBounds!.height / 2, { steps: 12 })
+    await page.mouse.up()
+  }
+
+  await connectOutput(0)
+  await connectOutput(1)
+  await expect(page.getByRole('button', { name: 'Отсоединить связь default' })).toBeVisible()
+  await page.getByRole('button', { name: 'Отсоединить связь default' }).click()
+  await expect(page.getByRole('button', { name: 'Отсоединить связь default' })).toHaveCount(0)
+  await connectOutput(0)
+  await connectOutput(1)
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(page.getByText('Сохранено', { exact: true })).toBeVisible()
+  const saved = await api.get(form.id)
+  const step = saved.flow.steps.find(item => item.source === choiceId)
+  expect(step?.default_target).toBe(targetId)
+  expect(step?.rules).toHaveLength(0)
 })

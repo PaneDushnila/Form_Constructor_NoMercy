@@ -100,12 +100,9 @@ def flow_problems(
         if question_id in reachable:
             continue
         reachable.add(question_id)
-        position = positions[question_id]
         step = steps.get(question_id)
         default = step.default_target if step else None
-        if default is None and position + 1 < len(questions):
-            stack.append(str(questions[position + 1].id))
-        elif default is not None and default != "end":
+        if default is not None and default != "end":
             stack.append(str(default))
         if step:
             stack.extend(
@@ -123,8 +120,6 @@ def next_question_id(
     option_ids: set[str] | None = None,
     rating_value: int | None = None,
 ) -> str | None:
-    positions = {str(question.id): index for index, question in enumerate(questions)}
-    position = positions[source_id]
     step = next((item for item in flow.steps if str(item.source) == source_id), None)
     if step:
         for rule in step.rules:
@@ -132,7 +127,7 @@ def next_question_id(
                 return None if rule.target == "end" else str(rule.target)
         if step.default_target is not None:
             return None if step.default_target == "end" else str(step.default_target)
-    return str(questions[position + 1].id) if position + 1 < len(questions) else None
+    return None
 
 
 def _matches(

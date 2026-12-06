@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import { test as base, expect, type APIRequestContext, type APIResponse } from '@playwright/test'
-import type { AnswerInput, AuthProfile, Form, FormVersionListResponse, QuestionInput, SubmissionDetail, SubmissionListResponse } from '../src/api/types.ts'
+import type { AnswerInput, AuthProfile, Form, FormFlow, FormVersionListResponse, QuestionInput, SubmissionDetail, SubmissionListResponse } from '../src/api/types.ts'
 
 export function allQuestionTypes(): QuestionInput[] {
   return [
@@ -11,6 +11,17 @@ export function allQuestionTypes(): QuestionInput[] {
     { id: randomUUID(), type: 'rating', title: 'Оценка', required: true, options: [], rating_min: 0, rating_max: 5 },
     { id: randomUUID(), type: 'text', title: 'Необязательный ответ', required: false, options: [], rating_min: null, rating_max: null },
   ]
+}
+
+export function sequentialFlow(questions: QuestionInput[]): FormFlow {
+  return {
+    steps: questions.slice(0, -1).map((question, index) => ({
+      source: question.id,
+      default_target: questions[index + 1].id,
+      rules: [],
+    })),
+    layout: {},
+  }
 }
 
 export function validAnswers(form: Form, text = 'Полный ответ'): AnswerInput[] {
@@ -42,21 +53,21 @@ export class FormApi {
     return response.json() as Promise<T>
   }
 
-  async createDraft(title = 'Тестовая форма', questions = allQuestionTypes()): Promise<Form> {
+  async createDraft(title = 'Тестовая форма', questions = allQuestionTypes(), flow = sequentialFlow(questions)): Promise<Form> {
     const form = await this.json<Form>(await this.request.post('/api/v1/forms', { headers: { Origin: this.origin }, data: { title } }))
     const ready = await this.waitForForm(form.id, current => current.revision === form.revision)
-    return this.save(ready, title, questions)
+    return this.save(ready, title, questions, flow)
   }
 
   async get(id: string): Promise<Form> {
     return this.json<Form>(await this.request.get(`/api/v1/forms/${id}`))
   }
 
-  async save(form: Form, title = form.title, questions: QuestionInput[] = form.questions): Promise<Form> {
+  async save(form: Form, title = form.title, questions: QuestionInput[] = form.questions, flow: FormFlow = form.flow): Promise<Form> {
     const path = `/api/v1/forms/${form.id}${form.editing_version_id ? `/versions/${form.editing_version_id}` : ''}`
     const updated = await this.json<Form>(await this.request.put(path, {
       headers: { Origin: this.origin },
-      data: { revision: form.revision, title, description: form.description, flow: form.flow, questions: questions.map(question => ({ id: question.id, type: question.type, title: question.title, required: question.required, options: question.options, rating_min: question.rating_min, rating_max: question.rating_max })) },
+      data: { revision: form.revision, title, description: form.description, flow, questions: questions.map(question => ({ id: question.id, type: question.type, title: question.title, required: question.required, options: question.options, rating_min: question.rating_min, rating_max: question.rating_max })) },
     }))
     return this.waitForForm(form.id, current => current.revision === updated.revision && current.title === title)
   }

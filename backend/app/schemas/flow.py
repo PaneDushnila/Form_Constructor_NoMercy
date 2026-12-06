@@ -34,7 +34,7 @@ class FlowRule(FlowModel):
 
 class FlowStep(FlowModel):
     source: UUID
-    # None preserves the ordinary next question in the list.
+    # Without a matching rule or a default target, the survey ends.
     default_target: UUID | Literal["end"] | None = None
     rules: list[FlowRule] = Field(default_factory=list, max_length=30)
 
