@@ -23,7 +23,7 @@ from app.db import (
 )
 from app.db.dependencies import new_session_expiration
 from app.schemas.forms import FormCreateRequest, FormUpdateRequest, QuestionInput
-from app.services.flow import flow_problems, load_flow, remap_flow
+from app.services.flow import flow_problems, load_flow, remap_flow, sequential_flow
 
 PUBLIC_PATH_PREFIX = "/f/"
 
@@ -379,7 +379,12 @@ def replace_form(
     draft = _draft_version(form)
     version_id = draft.id if draft else None
     _check_entity_ids(db, form_id, payload.questions, version_id)
-    flow_errors = flow_problems(payload.flow, payload.questions)
+    flow = (
+        payload.flow
+        if "flow" in payload.model_fields_set
+        else sequential_flow(payload.questions)
+    )
+    flow_errors = flow_problems(flow, payload.questions)
     if flow_errors:
         raise HTTPException(
             status_code=422,
@@ -393,11 +398,11 @@ def replace_form(
     if draft is None:
         form.title = payload.title
         form.description = payload.description
-        form.flow_json = payload.flow.model_dump_json()
+        form.flow_json = flow.model_dump_json()
     else:
         draft.title = payload.title
         draft.description = payload.description
-        draft.flow_json = payload.flow.model_dump_json()
+        draft.flow_json = flow.model_dump_json()
     form.revision += 1
     form.updated_at = changed_at
     _replace_questions(db, form_id, payload.questions, version_id)
@@ -722,7 +727,12 @@ def update_version(
         )
 
     _check_entity_ids(db, form_id, payload.questions, version_id)
-    flow_errors = flow_problems(payload.flow, payload.questions)
+    flow = (
+        payload.flow
+        if "flow" in payload.model_fields_set
+        else sequential_flow(payload.questions)
+    )
+    flow_errors = flow_problems(flow, payload.questions)
     if flow_errors:
         raise HTTPException(
             status_code=422,
@@ -734,7 +744,7 @@ def update_version(
         )
     draft.title = payload.title
     draft.description = payload.description
-    draft.flow_json = payload.flow.model_dump_json()
+    draft.flow_json = flow.model_dump_json()
     form.revision += 1
     form.updated_at = utc_now()
     _replace_questions(db, form_id, payload.questions, version_id)

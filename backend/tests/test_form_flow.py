@@ -292,3 +292,36 @@ def test_backward_and_unreachable_transitions_are_rejected(
     assert {"path": "flow", "code": "unreachable_question"} in unpublished.json()[
         "error"
     ]["details"]
+
+
+def test_explicit_empty_flow_does_not_add_implicit_transitions(
+    api_client: TestClient,
+) -> None:
+    created = api_client.post(
+        "/api/v1/forms", headers=ORIGIN, json={"title": "Explicit graph"}
+    )
+    assert created.status_code == 201
+    saved = api_client.put(
+        f"/api/v1/forms/{created.json()['id']}",
+        headers=ORIGIN,
+        json={
+            "revision": created.json()["revision"],
+            "title": "Explicit graph",
+            "questions": [
+                {"id": str(uuid4()), "type": "text", "title": "First"},
+                {"id": str(uuid4()), "type": "text", "title": "Second"},
+            ],
+            "flow": {"steps": [], "layout": {}},
+        },
+    )
+    assert saved.status_code == 200
+    assert saved.json()["flow"] == {"steps": [], "layout": {}}
+    published = api_client.post(
+        f"/api/v1/forms/{created.json()['id']}/publish",
+        headers=ORIGIN,
+        json={"revision": saved.json()["revision"]},
+    )
+    assert published.status_code == 422
+    assert {"path": "flow", "code": "unreachable_question"} in published.json()[
+        "error"
+    ]["details"]

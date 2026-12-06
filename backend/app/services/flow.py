@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from typing import Protocol
 from uuid import UUID, uuid4
 
-from app.schemas.flow import FlowRule, FormFlow
+from app.schemas.flow import FlowRule, FlowStep, FormFlow
 
 
 class OptionLike(Protocol):
@@ -21,6 +21,18 @@ class QuestionLike(Protocol):
 
 def load_flow(value: str) -> FormFlow:
     return FormFlow.model_validate_json(value)
+
+
+def sequential_flow(questions: Sequence[QuestionLike]) -> FormFlow:
+    return FormFlow(
+        steps=[
+            FlowStep(
+                source=UUID(str(question.id)),
+                default_target=UUID(str(questions[index + 1].id)),
+            )
+            for index, question in enumerate(questions[:-1])
+        ]
+    )
 
 
 def flow_problems(

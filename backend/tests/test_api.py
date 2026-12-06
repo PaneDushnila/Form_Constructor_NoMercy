@@ -165,7 +165,14 @@ def test_complete_form_submission_and_results(api_client: TestClient) -> None:
         "questions",
         "flow",
     }
-    assert public_form.json()["flow"] == {"steps": [], "layout": {}}
+    assert [
+        (step["source"], step["default_target"])
+        for step in public_form.json()["flow"]["steps"]
+    ] == [
+        (ids["text"], ids["single"]),
+        (ids["single"], ids["multiple"]),
+        (ids["multiple"], ids["rating"]),
+    ]
 
     answers = {
         "respondent_name": "Алексей",

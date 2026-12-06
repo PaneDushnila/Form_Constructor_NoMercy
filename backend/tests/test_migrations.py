@@ -1,7 +1,14 @@
+import json
+from itertools import pairwise
+from uuid import uuid4
+
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import inspect
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from app.db import Author, Form, FormVersion, Question, utc_now
 
 
 # Check both the declared schema and the physical sort order in SQLite.
@@ -79,3 +86,61 @@ def test_downgrade_and_reupgrade(db_engine: Engine, migration_config: Config) ->
 
     command.upgrade(migration_config, "head")
     assert inspect(db_engine).get_table_names() == tables_before
+
+
+def test_legacy_published_flow_is_backfilled(
+    db_engine: Engine, migration_config: Config
+) -> None:
+    command.downgrade(migration_config, "0006_form_flow")
+    question_ids = [str(uuid4()) for _ in range(3)]
+    legacy_flow = json.dumps(
+        {"steps": [], "layout": {question_ids[0]: {"x": 120, "y": 90}}}
+    )
+    published_at = utc_now()
+    with Session(db_engine) as session:
+        author = Author(session_token_hash="b" * 64, session_expires_at=published_at)
+        form = Form(
+            owner=author,
+            title="Legacy form",
+            description="",
+            status="published",
+            slug="legacy-form",
+            published_at=published_at,
+            flow_json=legacy_flow,
+        )
+        version = FormVersion(
+            form=form,
+            version_number=1,
+            state="published",
+            title=form.title,
+            description="",
+            published_at=published_at,
+            flow_json=legacy_flow,
+        )
+        session.add_all(
+            Question(
+                id=question_id,
+                form=form,
+                version=version,
+                type="text",
+                title=f"Question {index + 1}",
+                required=1,
+                position=index,
+            )
+            for index, question_id in enumerate(question_ids)
+        )
+        session.commit()
+        form_id, version_id = form.id, version.id
+
+    command.upgrade(migration_config, "head")
+    with db_engine.connect() as connection:
+        for table, row_id in (("forms", form_id), ("form_versions", version_id)):
+            flow = json.loads(
+                connection.exec_driver_sql(
+                    f"SELECT flow_json FROM {table} WHERE id = ?", (row_id,)
+                ).scalar_one()
+            )
+            assert flow["layout"] == {question_ids[0]: {"x": 120, "y": 90}}
+            assert [
+                (step["source"], step["default_target"]) for step in flow["steps"]
+            ] == list(pairwise(question_ids))
