@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Path, Response
+from fastapi import APIRouter, Depends, Header, Path, Request, Response
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import limit_public_get, limit_public_post
@@ -48,6 +48,7 @@ def create_submission_endpoint(
         Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"),
     ],
     payload: SubmissionCreateRequest,
+    request: Request,
     response: Response,
     idempotency_key: Annotated[
         str,
@@ -67,6 +68,8 @@ def create_submission_endpoint(
         idempotency_key=idempotency_key,
         payload=payload,
     )
+    request.state.submission_id = str(result["id"])
+    request.state.replayed = replayed
     if replayed:
         response.status_code = 200
     return result

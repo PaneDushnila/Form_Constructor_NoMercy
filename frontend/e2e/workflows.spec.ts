@@ -295,3 +295,20 @@ test('graph editor connects labeled choice outputs to one target', async ({ page
   expect(step?.default_target).toBe(targetId)
   expect(step?.rules).toHaveLength(0)
 })
+
+test('reports browser errors without sending the message or public slug', async ({ page }) => {
+  await page.goto('/f/private-form-slug')
+  const reportPromise = page.waitForRequest(request => request.url().endsWith('/api/v1/telemetry/client-errors'))
+  await page.evaluate(() => {
+    window.dispatchEvent(new ErrorEvent('error', { error: new TypeError('private respondent answer') }))
+  })
+  const report = await reportPromise
+  expect(report.postDataJSON()).toEqual({
+    kind: 'runtime_error',
+    area: 'public',
+    name: 'TypeError',
+  })
+  expect(report.postData()).not.toContain('private')
+  const response = await report.response()
+  expect(response?.status()).toBe(204)
+})

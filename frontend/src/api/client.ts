@@ -15,6 +15,7 @@ import type {
   SubmissionListResponse,
   Summary,
 } from './types'
+import { reportClientError } from '../utils/clientErrorReporting'
 
 const API = String(import.meta.env.VITE_API_URL ?? '/api/v1').replace(/\/$/, '')
 const SLUG_PATTERN = /^[A-Za-z0-9_-]+$/
@@ -70,11 +71,19 @@ async function request<T>(
     headers.set('Content-Type', 'application/json')
   }
 
-  const response = await fetch(`${API}${path}`, {
-    ...init,
-    credentials,
-    headers,
-  })
+  let response: Response
+  try {
+    response = await fetch(`${API}${path}`, {
+      ...init,
+      credentials,
+      headers,
+    })
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'AbortError')) {
+      reportClientError('network_error', error)
+    }
+    throw error
+  }
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as {
       error?: { code?: unknown; message?: unknown; details?: unknown }

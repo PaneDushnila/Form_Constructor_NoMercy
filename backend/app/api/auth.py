@@ -53,6 +53,7 @@ def register_endpoint(
 ):
     """Create an account or upgrade the current anonymous browser identity."""
     profile, token = register(db, payload, anonymous_author, request)
+    request.state.actor_id = profile["author_id"]
     set_session_cookie(response, token)
     return profile
 
@@ -69,6 +70,7 @@ def login_endpoint(
     db: Annotated[Session, Depends(get_db)],
 ):
     profile, token = login(db, payload, request)
+    request.state.actor_id = profile["author_id"]
     set_session_cookie(response, token)
     return profile
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import Request
@@ -157,13 +157,17 @@ def test_duplicate_option_ids_across_questions_are_validation_errors(
     assert response.json()["error"]["code"] == "validation_error"
 
 
-def test_security_headers_and_body_limit(api_client: TestClient) -> None:
+def test_security_headers_and_body_limit(
+    api_client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
     health = api_client.get("/healthz")
     assert health.status_code == 200
     assert health.headers["x-content-type-options"] == "nosniff"
     assert health.headers["x-frame-options"] == "DENY"
     assert "frame-ancestors 'none'" in health.headers["content-security-policy"]
 
+    caplog.set_level(logging.INFO, logger="app.http")
+    caplog.clear()
     too_large = api_client.post(
         "/api/v1/forms",
         headers=ORIGIN,
@@ -171,6 +175,16 @@ def test_security_headers_and_body_limit(api_client: TestClient) -> None:
     )
     assert too_large.status_code == 413
     assert too_large.json()["error"]["code"] == "payload_too_large"
+    entry = json.loads(
+        next(
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "app.http"
+        )
+    )
+    assert entry["route"] == "/api/v1/forms"
+    assert entry["error_code"] == "payload_too_large"
+    assert entry["request_id"] == too_large.headers["X-Request-ID"]
 
 
 def test_complete_form_submission_and_results(api_client: TestClient) -> None:
@@ -441,9 +455,189 @@ def test_request_logs_exclude_submission_and_session_secrets(
     log_entry = json.loads(messages[0])
     assert log_entry["status_code"] == 201
     assert log_entry["route"] == "/api/v1/public/forms/{slug}/submissions"
+    assert log_entry["request_id"] == response.headers["X-Request-ID"]
+    assert log_entry["action"] == "submission.create"
+    assert log_entry["submission_id"] == response.json()["id"]
+    assert log_entry["replayed"] is False
     assert log_entry["request_count"] >= 1
     assert log_entry["route_request_count"] >= 1
     assert log_entry["route_avg_duration_ms"] >= 0
     assert "private respondent answer" not in messages[0]
     assert idempotency_key not in messages[0]
     assert session_token not in messages[0]
+
+
+def test_error_and_audit_logs_use_safe_metadata(
+    api_client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    form_id, slug, _ = _create_published_form(api_client)
+    caplog.set_level(logging.INFO, logger="app.http")
+    caplog.clear()
+
+    archived = api_client.post(f"/api/v1/forms/{form_id}/archive", headers=ORIGIN)
+    assert archived.status_code == 200
+    entry = json.loads(
+        next(
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "app.http"
+        )
+    )
+    assert entry["request_id"] == archived.headers["X-Request-ID"]
+    assert entry["action"] == "form.archive"
+    assert entry["form_id"] == form_id
+    assert UUID(entry["actor_id"])
+    assert slug not in json.dumps(entry)
+
+    caplog.clear()
+    invalid = api_client.get("/api/v1/forms?limit=0")
+    assert invalid.status_code == 422
+    entry = json.loads(
+        next(
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "app.http"
+        )
+    )
+    assert entry["request_id"] == invalid.headers["X-Request-ID"]
+    assert entry["error_code"] == "validation_error"
+    assert "limit=0" not in json.dumps(entry)
+
+    caplog.clear()
+    bad_login = api_client.post(
+        "/api/v1/auth/login",
+        headers=ORIGIN,
+        json={"username": "missing-account", "password": "private-password"},
+    )
+    assert bad_login.status_code == 401
+    entry = json.loads(
+        next(
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "app.http"
+        )
+    )
+    assert entry["action"] == "account.login"
+    assert entry["error_code"] == "invalid_credentials"
+    assert "missing-account" not in json.dumps(entry)
+    assert "private-password" not in json.dumps(entry)
+
+    caplog.clear()
+    unknown = api_client.get("/api/v1/private-token-like-path")
+    assert unknown.status_code == 404
+    entry = json.loads(
+        next(
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "app.http"
+        )
+    )
+    assert entry["route"] == "unmatched"
+    assert entry["route_group"] == "api"
+    assert "private-token-like-path" not in json.dumps(entry)
+
+
+def test_first_anonymous_form_logs_its_owner_without_session_token(
+    api_client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="app.http")
+    caplog.clear()
+    created = api_client.post(
+        "/api/v1/forms", headers=ORIGIN, json={"title": "Anonymous form"}
+    )
+    assert created.status_code == 201
+    entry = json.loads(
+        next(
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "app.http"
+        )
+    )
+    assert entry["action"] == "form.create"
+    assert entry["created_form_id"] == created.json()["id"]
+    assert UUID(entry["actor_id"])
+    assert api_client.cookies.get("author_session") not in json.dumps(entry)
+
+
+def test_client_error_telemetry_rejects_private_details(
+    api_client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="app.http")
+    caplog.clear()
+    event = {"kind": "runtime_error", "area": "editor", "name": "TypeError"}
+    response = api_client.post(
+        "/api/v1/telemetry/client-errors", headers=ORIGIN, json=event
+    )
+    assert response.status_code == 204
+    entry = json.loads(
+        next(
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "app.http"
+        )
+    )
+    assert entry["action"] == "client.error"
+    assert entry["client_error_kind"] == "runtime_error"
+    assert entry["client_error_area"] == "editor"
+    assert entry["client_error_name"] == "TypeError"
+    assert entry["client_runtime_error_count"] >= 1
+
+    caplog.clear()
+    rejected = api_client.post(
+        "/api/v1/telemetry/client-errors",
+        headers=ORIGIN,
+        json={**event, "message": "private respondent answer"},
+    )
+    assert rejected.status_code == 422
+    entry = json.loads(
+        next(
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "app.http"
+        )
+    )
+    assert entry["error_code"] == "validation_error"
+    assert "private respondent answer" not in json.dumps(entry)
+
+    blocked = api_client.post(
+        "/api/v1/telemetry/client-errors",
+        headers={"Origin": "http://untrusted.example"},
+        json=event,
+    )
+    assert blocked.status_code == 403
+
+
+def test_unhandled_error_logs_location_without_exception_message(
+    api_client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _create_published_form(api_client)
+    caplog.set_level(logging.INFO, logger="app.http")
+    caplog.clear()
+
+    def fail(**_: object) -> None:
+        raise RuntimeError("private respondent answer")
+
+    monkeypatch.setattr("app.api.forms.list_forms", fail)
+    with TestClient(api_client.app, raise_server_exceptions=False) as client:
+        client.cookies.update(api_client.cookies)
+        response = client.get("/api/v1/forms")
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "internal_error"
+    entry = json.loads(
+        next(
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "app.http"
+        )
+    )
+    assert entry["status_code"] == 500
+    assert entry["request_id"] == response.headers["X-Request-ID"]
+    assert entry["error_code"] == "internal_error"
+    assert entry["exception_type"] == "RuntimeError"
+    assert entry["exception_frames"]
+    assert "private respondent answer" not in json.dumps(entry)

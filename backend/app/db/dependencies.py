@@ -75,6 +75,7 @@ def get_optional_auth_context(
     if account_row is not None:
         session, author = account_row
         if _is_active(session.expires_at, session.revoked_at):
+            request.state.actor_id = author.id
             return AuthContext(author=author, account_session=session, token=token)
         return None
 
@@ -83,6 +84,7 @@ def get_optional_auth_context(
         return None
     if not _is_active(author.session_expires_at, author.session_revoked_at):
         return None
+    request.state.actor_id = author.id
     return AuthContext(author=author, account_session=None, token=token)
 
 

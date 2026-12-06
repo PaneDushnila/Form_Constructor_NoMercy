@@ -2,7 +2,7 @@ import os
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import limit_author_create, verify_origin
@@ -14,6 +14,7 @@ from app.db.dependencies import (
     get_optional_author,
 )
 from app.db.models.authors import Author
+from app.db.models.forms import Form
 from app.schemas.forms import (
     CollectionStatusRequest,
     FormCreateRequest,
@@ -51,12 +52,17 @@ router = APIRouter(prefix="/forms", tags=["Forms"])
 )
 def create_form_endpoint(
     payload: FormCreateRequest,
+    request: Request,
     response: Response,
     db: Annotated[Session, Depends(get_db)],
     author: Annotated[Author | None, Depends(get_optional_author)],
 ):
     """Создать черновик формы."""
     form, session_token = create_form(db=db, payload=payload, author=author)
+    request.state.created_form_id = str(form["id"])
+    created_form = db.get(Form, str(form["id"]))
+    if created_form is not None:
+        request.state.actor_id = created_form.owner_id
     if session_token is not None:
         response.set_cookie(
             key=SESSION_COOKIE,
