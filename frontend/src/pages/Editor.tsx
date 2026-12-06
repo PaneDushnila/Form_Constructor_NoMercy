@@ -7,7 +7,7 @@ import QuestionEditor from '../components/QuestionEditor'
 import { useChangesGuard, type GuardedAction } from '../components/UnsavedChangesContext'
 import UnsavedChangesDialog from '../components/UnsavedChangesDialog'
 import { copyText } from '../utils/clipboard'
-import { flowProblems } from '../utils/formFlow'
+import { flowProblems, stepFor, updateStep } from '../utils/formFlow'
 
 const MAX_QUESTIONS = 100
 const GraphEditor = lazy(() => import('../components/GraphEditor'))
@@ -35,6 +35,7 @@ function editableContent(form: Form, questions: Question[]): string {
   return JSON.stringify({
     title: form.title,
     description: form.description,
+    one_response_per_browser: form.one_response_per_browser,
     flow: form.flow,
     questions: questions.map(question => ({
       id: question.id,
@@ -513,7 +514,19 @@ export default function Editor() {
 
   function addQuestion(): string {
     const question = makeQuestion()
+    const previous = questions[questions.length - 1]
     setQuestions(current => [...current, question])
+    if (previous) {
+      setForm(current => {
+        if (!current) return current
+        const step = stepFor(current.flow, previous.id)
+        if (step.default_target != null || step.rules.length > 0) return current
+        return {
+          ...current,
+          flow: updateStep(current.flow, { ...step, default_target: question.id }),
+        }
+      })
+    }
     return question.id
   }
 
@@ -616,6 +629,18 @@ export default function Editor() {
               placeholder="Коротко опишите, зачем эта форма"
               onChange={event => setForm({ ...form, description: event.target.value })}
             />
+            <label className="form-setting">
+              <input
+                type="checkbox"
+                checked={form.one_response_per_browser}
+                disabled={readOnly}
+                onChange={event => setForm({ ...form, one_response_per_browser: event.target.checked })}
+              />
+              <span>
+                <strong>Один ответ с браузера</strong>
+                <small>После отправки повторно пройти эту форму в том же браузере нельзя.</small>
+              </span>
+            </label>
           </div>
 
           <div className="questions-heading">

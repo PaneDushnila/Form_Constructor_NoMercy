@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     ForeignKey,
     Index,
@@ -66,6 +67,9 @@ class Form(Base):
     collection_status: Mapped[str] = mapped_column(
         String(6), nullable=False, default="open"
     )
+    one_response_per_browser: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     slug: Mapped[str | None] = mapped_column(String(128), nullable=True, unique=True)
     created_at: Mapped[str] = mapped_column(String(27), nullable=False, default=utc_now)
@@ -117,6 +121,9 @@ class FormVersion(Base):
         nullable=False,
         default='{"steps":[],"layout":{}}',
         server_default='{"steps":[],"layout":{}}',
+    )
+    one_response_per_browser: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
     )
     created_at: Mapped[str] = mapped_column(String(27), nullable=False, default=utc_now)
     published_at: Mapped[str | None] = mapped_column(String(27), nullable=True)

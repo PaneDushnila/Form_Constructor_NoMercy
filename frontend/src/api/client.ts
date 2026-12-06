@@ -133,6 +133,7 @@ function updatePayload(form: Form, questions: Question[]): FormUpdateRequest {
     revision: form.revision,
     title: form.title,
     description: form.description,
+    one_response_per_browser: form.one_response_per_browser,
     questions: questions.map(({ position: _position, ...question }) => question),
     flow: form.flow,
   }
@@ -273,7 +274,7 @@ export const api = {
     request<void>(`/forms/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   getPublicForm: (slug: string, signal?: AbortSignal) =>
-    request<PublicForm>(`/public/forms/${encodeURIComponent(slug)}`, { signal }, 'omit'),
+    request<PublicForm>(`/public/forms/${encodeURIComponent(slug)}`, { signal }),
 
   submit: (
     slug: string,
@@ -285,14 +286,12 @@ export const api = {
       `/public/forms/${encodeURIComponent(slug)}/submissions`,
       {
         method: 'POST',
-        credentials: 'omit',
         headers: { 'Idempotency-Key': idempotencyKey },
         body: JSON.stringify({
           respondent_name: respondentName?.trim() || undefined,
           answers,
         }),
       },
-      'omit',
     ),
 
   summary: (id: string, versionId?: string, signal?: AbortSignal) =>

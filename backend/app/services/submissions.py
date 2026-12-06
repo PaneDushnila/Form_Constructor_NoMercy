@@ -24,6 +24,7 @@ from app.db import (
 from app.schemas.flow import FormFlow
 from app.schemas.public import SubmissionAnswerInput, SubmissionCreateRequest
 from app.services.flow import load_flow, next_question_id
+from app.services.respondents import has_submitted, token_hash
 
 IDEMPOTENCY_TTL_HOURS = 24
 
@@ -227,7 +228,8 @@ def create_submission(
     slug: str,
     idempotency_key: str,
     payload: SubmissionCreateRequest,
-) -> tuple[dict[str, Any], bool]:
+    respondent_token: str,
+) -> tuple[dict[str, Any], bool, bool]:
     form, version, questions = _published_form(db, slug)
     flow = load_flow(version.flow_json if version else form.flow_json)
     _validate_answers(questions, payload, flow)
@@ -238,6 +240,12 @@ def create_submission(
     flow = load_flow(version.flow_json if version else form.flow_json)
     answers_by_question = _validate_answers(questions, payload, flow)
     storage_key = _storage_key(version.id if version else None, idempotency_key)
+    one_response_per_browser = (
+        version.one_response_per_browser if version else form.one_response_per_browser
+    )
+    respondent_hash = (
+        token_hash(respondent_token, form.id) if one_response_per_browser else None
+    )
 
     cutoff = (datetime.now(UTC) - timedelta(hours=IDEMPOTENCY_TTL_HOURS)).strftime(
         "%Y-%m-%dT%H:%M:%S.%fZ"
@@ -253,7 +261,19 @@ def create_submission(
         existing = None
 
     if existing is not None:
-        return _replay_submission(db, existing, request_hash)
+        return (
+            *_replay_submission(db, existing, request_hash),
+            one_response_per_browser,
+        )
+
+    if respondent_hash is not None and has_submitted(db, form.id, respondent_hash):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "already_submitted",
+                "message": "Вы уже ответили на эту форму",
+            },
+        )
 
     inserted = db.execute(
         sqlite_insert(SubmissionIdempotency)
@@ -282,12 +302,16 @@ def create_submission(
                     "message": "Не удалось зарезервировать ключ повторной доставки",
                 },
             )
-        return _replay_submission(db, existing, request_hash)
+        return (
+            *_replay_submission(db, existing, request_hash),
+            one_response_per_browser,
+        )
 
     submission = Submission(
         form_id=form.id,
         form_version_id=version.id if version else None,
         respondent_name=payload.respondent_name,
+        respondent_token_hash=respondent_hash,
     )
     db.add(submission)
     db.flush()
@@ -322,7 +346,11 @@ def create_submission(
         .values(submission_id=submission.id)
     )
     db.flush()
-    return {"id": submission.id, "submitted_at": submission.submitted_at}, False
+    return (
+        {"id": submission.id, "submitted_at": submission.submitted_at},
+        False,
+        one_response_per_browser,
+    )
 
 
 def list_submissions(

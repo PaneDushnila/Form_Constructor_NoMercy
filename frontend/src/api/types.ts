@@ -45,6 +45,7 @@ export type Form = {
   description: string
   status: FormStatus
   collection_status: CollectionStatus
+  one_response_per_browser: boolean
   revision: number
   slug: string | null
   public_path: string | null
@@ -64,6 +65,7 @@ export type FormListItem = {
   title: string
   status: FormStatus
   collection_status: CollectionStatus
+  one_response_per_browser: boolean
   revision: number
   created_at: string
   updated_at: string
@@ -85,6 +87,7 @@ export type FormUpdateRequest = {
   revision: number
   title: string
   description: string
+  one_response_per_browser: boolean
   questions: QuestionInput[]
   flow: FormFlow
 }
@@ -92,6 +95,8 @@ export type FormUpdateRequest = {
 export type PublicForm = Pick<Form, 'id' | 'title' | 'description' | 'questions'> & {
   collection_status?: CollectionStatus
   flow: FormFlow
+  one_response_per_browser: boolean
+  already_submitted: boolean
 }
 
 export type AnswerInput =

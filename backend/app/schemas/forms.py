@@ -22,6 +22,7 @@ class APIModel(BaseModel):
 class FormCreateRequest(APIModel):
     title: str = Field(max_length=200)
     description: str = Field(default="", max_length=2_000)
+    one_response_per_browser: StrictBool = False
 
 
 class OptionInput(APIModel):
@@ -60,6 +61,7 @@ class FormUpdateRequest(APIModel):
     revision: StrictInt = Field(ge=1)
     title: str = Field(max_length=200)
     description: str = Field(default="", max_length=2_000)
+    one_response_per_browser: StrictBool | None = None
     questions: list[QuestionInput] = Field(max_length=100)
     flow: FormFlow = Field(default_factory=FormFlow)
 
@@ -107,6 +109,7 @@ class FormResponse(APIModel):
     description: str
     status: Literal["draft", "published", "archived"]
     collection_status: Literal["open", "closed"]
+    one_response_per_browser: bool
     revision: int
     slug: str | None
     public_path: str | None
@@ -126,6 +129,7 @@ class FormListItem(APIModel):
     title: str
     status: Literal["draft", "published", "archived"]
     collection_status: Literal["open", "closed"]
+    one_response_per_browser: bool
     revision: int
     created_at: str
     updated_at: str
@@ -147,6 +151,7 @@ class PublishResponse(APIModel):
     id: UUID
     status: Literal["published"]
     collection_status: Literal["open", "closed"]
+    one_response_per_browser: bool
     revision: int
     version_number: int
     slug: str
@@ -161,6 +166,7 @@ class FormVersionResponse(APIModel):
     state: Literal["draft", "published"]
     title: str
     description: str
+    one_response_per_browser: bool
     created_at: str
     published_at: str | None
     questions: list[QuestionResponse]

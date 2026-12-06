@@ -94,6 +94,9 @@ def form_data(form: Form) -> dict[str, Any]:
         "description": description,
         "status": "archived" if form.archived_at else form.status,
         "collection_status": form.collection_status,
+        "one_response_per_browser": editing_version.one_response_per_browser
+        if editing_version
+        else form.one_response_per_browser,
         "revision": form.revision,
         "slug": form.slug,
         "public_path": f"{PUBLIC_PATH_PREFIX}{form.slug}" if form.slug else None,
@@ -167,6 +170,7 @@ def create_form(
         owner_id=author.id,
         title=payload.title,
         description=payload.description,
+        one_response_per_browser=payload.one_response_per_browser,
     )
     db.add(form)
     db.flush()
@@ -181,6 +185,9 @@ def _list_item(form: Form) -> dict[str, Any]:
         "title": draft.title if draft else form.title,
         "status": "archived" if form.archived_at else form.status,
         "collection_status": form.collection_status,
+        "one_response_per_browser": draft.one_response_per_browser
+        if draft
+        else form.one_response_per_browser,
         "revision": form.revision,
         "created_at": form.created_at,
         "updated_at": form.updated_at,
@@ -399,10 +406,14 @@ def replace_form(
         form.title = payload.title
         form.description = payload.description
         form.flow_json = flow.model_dump_json()
+        if payload.one_response_per_browser is not None:
+            form.one_response_per_browser = payload.one_response_per_browser
     else:
         draft.title = payload.title
         draft.description = payload.description
         draft.flow_json = flow.model_dump_json()
+        if payload.one_response_per_browser is not None:
+            draft.one_response_per_browser = payload.one_response_per_browser
     form.revision += 1
     form.updated_at = changed_at
     _replace_questions(db, form_id, payload.questions, version_id)
@@ -453,6 +464,7 @@ def _version_response(version: FormVersion) -> dict[str, Any]:
         "state": version.state,
         "title": version.title,
         "description": version.description,
+        "one_response_per_browser": version.one_response_per_browser,
         "created_at": version.created_at,
         "published_at": version.published_at,
         "questions": _questions_data(list(version.questions)),
@@ -465,6 +477,7 @@ def _publish_result(form: Form, version: FormVersion) -> dict[str, Any]:
         "id": form.id,
         "status": "published",
         "collection_status": form.collection_status,
+        "one_response_per_browser": form.one_response_per_browser,
         "revision": form.revision,
         "version_number": version.version_number,
         "slug": form.slug,
@@ -489,6 +502,7 @@ def _ensure_legacy_published_version(db: Session, form: Form) -> FormVersion:
         created_at=form.created_at,
         published_at=form.published_at or utc_now(),
         flow_json=form.flow_json,
+        one_response_per_browser=form.one_response_per_browser,
     )
     db.add(version)
     db.flush()
@@ -572,6 +586,7 @@ def publish_form(
             created_at=published_at,
             published_at=published_at,
             flow_json=flow.model_dump_json(),
+            one_response_per_browser=form.one_response_per_browser,
         )
         db.add(version)
         db.flush()
@@ -586,6 +601,7 @@ def publish_form(
     form.title = title
     form.description = description
     form.flow_json = flow.model_dump_json()
+    form.one_response_per_browser = version.one_response_per_browser
     form.revision += 1
     form.slug = form.slug or secrets.token_urlsafe(12)
     form.published_at = form.published_at or published_at
@@ -643,6 +659,7 @@ def create_version_draft(db: Session, form_id: str, author_id: str) -> dict[str,
         description=published.description,
         created_at=utc_now(),
         flow_json=published.flow_json,
+        one_response_per_browser=published.one_response_per_browser,
     )
     db.add(draft)
     db.flush()
@@ -745,6 +762,8 @@ def update_version(
     draft.title = payload.title
     draft.description = payload.description
     draft.flow_json = flow.model_dump_json()
+    if payload.one_response_per_browser is not None:
+        draft.one_response_per_browser = payload.one_response_per_browser
     form.revision += 1
     form.updated_at = utc_now()
     _replace_questions(db, form_id, payload.questions, version_id)
@@ -818,6 +837,7 @@ def publish_version(
     form.title = draft.title
     form.description = draft.description
     form.flow_json = draft.flow_json
+    form.one_response_per_browser = draft.one_response_per_browser
     form.revision += 1
     form.updated_at = published_at
     form.published_at = form.published_at or published_at
@@ -926,6 +946,9 @@ def get_public_form(db: Session, slug: str) -> dict[str, Any]:
         "id": form.id,
         "title": title,
         "description": description,
+        "one_response_per_browser": published.one_response_per_browser
+        if published
+        else form.one_response_per_browser,
         "collection_status": form.collection_status
         if form.collection_status == "closed"
         else None,

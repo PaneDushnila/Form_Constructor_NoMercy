@@ -35,6 +35,7 @@ export default function PublicFormPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [submitted, setSubmitted] = useState(false)
+  const [alreadySubmitted, setAlreadySubmitted] = useState(false)
   const [closed, setClosed] = useState(false)
   const [sending, setSending] = useState(false)
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null)
@@ -53,6 +54,7 @@ export default function PublicFormPage() {
     setServerAnswerErrors({})
     setRespondentNameError('')
     setSubmitted(false)
+    setAlreadySubmitted(false)
     setClosed(false)
     setSending(false)
     setIdempotencyKey(null)
@@ -81,6 +83,7 @@ export default function PublicFormPage() {
         if (controller.signal.aborted) return
         setForm(loadedForm)
         setClosed(loadedForm.collection_status === 'closed')
+        setAlreadySubmitted(loadedForm.already_submitted)
       })
       .catch(errorValue => {
         if (!controller.signal.aborted) setError(formatApiError(errorValue))
@@ -159,7 +162,7 @@ export default function PublicFormPage() {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (!form || !slug || closed) return
+    if (!form || !slug || closed || alreadySubmitted) return
     setError('')
     setShowValidation(true)
 
@@ -203,6 +206,10 @@ export default function PublicFormPage() {
       if (errorValue instanceof ApiError && errorValue.code === 'collection_closed') {
         setClosed(true)
       }
+      if (errorValue instanceof ApiError && errorValue.code === 'already_submitted') {
+        setAlreadySubmitted(true)
+        return
+      }
       showSubmissionError(errorValue, payload)
     } finally {
       setSending(false)
@@ -218,13 +225,13 @@ export default function PublicFormPage() {
     )
   }
   if (!form) return <main className="public-wrap"><ErrorState message="Форма не найдена" /></main>
-  if (submitted) {
+  if (submitted || alreadySubmitted) {
     return (
       <main className="public-wrap">
         <div className="success-card">
           <div className="success-icon">✓</div>
-          <h1>Спасибо за ответ</h1>
-          <p>Ваш ответ сохранён. Можно закрыть эту страницу.</p>
+          <h1>{submitted ? 'Спасибо за ответ' : 'Вы уже ответили'}</h1>
+          <p>{submitted ? 'Ваш ответ сохранён. Можно закрыть эту страницу.' : 'Повторно отправить ответы на эту форму нельзя.'}</p>
         </div>
       </main>
     )

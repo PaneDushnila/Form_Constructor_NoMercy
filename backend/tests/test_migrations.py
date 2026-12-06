@@ -4,11 +4,11 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from app.db import Author, Form, FormVersion, Question, utc_now
+from app.db import Author, utc_now
 
 
 # Check both the declared schema and the physical sort order in SQLite.
@@ -31,6 +31,13 @@ def test_upgrade_creates_schema(db_engine: Engine, migration_config: Config) -> 
         "answer_id",
         "option_id",
     ]
+    assert "respondent_token_hash" in {
+        column["name"] for column in schema.get_columns("submissions")
+    }
+    for table in ("forms", "form_versions"):
+        assert "one_response_per_browser" in {
+            column["name"] for column in schema.get_columns(table)
+        }
     command.check(migration_config)
 
     indexes = {
@@ -50,6 +57,10 @@ def test_upgrade_creates_schema(db_engine: Engine, migration_config: Config) -> 
             ("form_version_id", 0),
             ("submitted_at", 1),
             ("id", 1),
+        ],
+        "uq_submissions_form_respondent": [
+            ("form_id", 0),
+            ("respondent_token_hash", 0),
         ],
         "ix_questions_version_position": [
             ("version_id", 0),
@@ -99,38 +110,56 @@ def test_legacy_published_flow_is_backfilled(
     published_at = utc_now()
     with Session(db_engine) as session:
         author = Author(session_token_hash="b" * 64, session_expires_at=published_at)
-        form = Form(
-            owner=author,
-            title="Legacy form",
-            description="",
-            status="published",
-            slug="legacy-form",
-            published_at=published_at,
-            flow_json=legacy_flow,
+        session.add(author)
+        session.flush()
+        form_id, version_id = str(uuid4()), str(uuid4())
+        # Insert with the historical columns: current ORM models contain fields
+        # introduced by migrations that this test has deliberately downgraded.
+        session.execute(
+            text(
+                "INSERT INTO forms (id, owner_id, title, description, flow_json, "
+                "status, collection_status, revision, slug, created_at, updated_at, "
+                "published_at) VALUES (:id, :owner_id, :title, '', :flow_json, "
+                "'published', 'open', 1, 'legacy-form', :now, :now, :now)"
+            ),
+            {
+                "id": form_id,
+                "owner_id": author.id,
+                "title": "Legacy form",
+                "flow_json": legacy_flow,
+                "now": published_at,
+            },
         )
-        version = FormVersion(
-            form=form,
-            version_number=1,
-            state="published",
-            title=form.title,
-            description="",
-            published_at=published_at,
-            flow_json=legacy_flow,
+        session.execute(
+            text(
+                "INSERT INTO form_versions (id, form_id, version_number, state, "
+                "title, description, flow_json, created_at, published_at) "
+                "VALUES (:id, :form_id, 1, 'published', 'Legacy form', '', "
+                ":flow_json, :now, :now)"
+            ),
+            {
+                "id": version_id,
+                "form_id": form_id,
+                "flow_json": legacy_flow,
+                "now": published_at,
+            },
         )
-        session.add_all(
-            Question(
-                id=question_id,
-                form=form,
-                version=version,
-                type="text",
-                title=f"Question {index + 1}",
-                required=1,
-                position=index,
+        for index, question_id in enumerate(question_ids):
+            session.execute(
+                text(
+                    "INSERT INTO questions (id, form_id, version_id, type, title, "
+                    "required, position) VALUES (:id, :form_id, :version_id, 'text', "
+                    ":title, 1, :position)"
+                ),
+                {
+                    "id": question_id,
+                    "form_id": form_id,
+                    "version_id": version_id,
+                    "title": f"Question {index + 1}",
+                    "position": index,
+                },
             )
-            for index, question_id in enumerate(question_ids)
-        )
         session.commit()
-        form_id, version_id = form.id, version.id
 
     command.upgrade(migration_config, "head")
     with db_engine.connect() as connection:
@@ -144,3 +173,65 @@ def test_legacy_published_flow_is_backfilled(
             assert [
                 (step["source"], step["default_target"]) for step in flow["steps"]
             ] == list(pairwise(question_ids))
+
+
+def test_optional_limit_upgrade_preserves_tracked_forms(
+    db_engine: Engine, migration_config: Config
+) -> None:
+    command.downgrade(migration_config, "0008_one_submission_per_browser")
+    now = utc_now()
+    tracked_form_id, version_id = str(uuid4()), str(uuid4())
+    with Session(db_engine) as session:
+        author = Author(session_token_hash="c" * 64, session_expires_at=now)
+        session.add(author)
+        session.flush()
+        session.execute(
+            text(
+                "INSERT INTO forms (id, owner_id, title, description, status, "
+                "collection_status, revision, slug, created_at, updated_at, published_at) "
+                "VALUES (:id, :owner_id, 'Tracked', '', 'published', 'open', 1, "
+                "'tracked-form', :now, :now, :now)"
+            ),
+            {"id": tracked_form_id, "owner_id": author.id, "now": now},
+        )
+        session.execute(
+            text(
+                "INSERT INTO form_versions (id, form_id, version_number, state, "
+                "title, description, created_at, published_at) VALUES "
+                "(:id, :form_id, 1, 'published', 'Tracked', '', :now, :now)"
+            ),
+            {"id": version_id, "form_id": tracked_form_id, "now": now},
+        )
+        session.execute(
+            text(
+                "INSERT INTO submissions (id, form_id, form_version_id, submitted_at, "
+                "respondent_token_hash) VALUES (:id, :form_id, :version_id, :now, :hash)"
+            ),
+            {
+                "id": str(uuid4()),
+                "form_id": tracked_form_id,
+                "version_id": version_id,
+                "now": now,
+                "hash": "d" * 64,
+            },
+        )
+        session.commit()
+
+    command.upgrade(migration_config, "head")
+    with db_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT one_response_per_browser FROM forms WHERE id = :id"),
+                {"id": tracked_form_id},
+            ).scalar_one()
+            == 1
+        )
+        assert (
+            connection.execute(
+                text(
+                    "SELECT one_response_per_browser FROM form_versions WHERE id = :id"
+                ),
+                {"id": version_id},
+            ).scalar_one()
+            == 1
+        )

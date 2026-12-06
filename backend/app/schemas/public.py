@@ -13,9 +13,11 @@ class PublicFormResponse(APIModel):
     id: UUID
     title: str
     description: str
+    one_response_per_browser: bool
     collection_status: Literal["open", "closed"] | None = None
     questions: list[QuestionResponse]
     flow: FormFlow = Field(default_factory=FormFlow)
+    already_submitted: bool = False
 
 
 class SubmissionAnswerInput(APIModel):

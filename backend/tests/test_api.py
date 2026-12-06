@@ -36,11 +36,17 @@ def test_log_route_template_includes_api_prefix(route_path: str) -> None:
     assert _route_template(request) == "/api/v1/public/forms/{slug}/submissions"
 
 
-def _create_published_form(client: TestClient) -> tuple[str, str, dict[str, str]]:
+def _create_published_form(
+    client: TestClient, one_response_per_browser: bool = False
+) -> tuple[str, str, dict[str, str]]:
     response = client.post(
         "/api/v1/forms",
         headers=ORIGIN,
-        json={"title": "Product feedback", "description": "Tell us what you think"},
+        json={
+            "title": "Product feedback",
+            "description": "Tell us what you think",
+            "one_response_per_browser": one_response_per_browser,
+        },
     )
     assert response.status_code == 201
     assert response.headers["location"] == f"/api/v1/forms/{response.json()['id']}"
@@ -194,7 +200,7 @@ def test_security_headers_and_body_limit(
 
 def test_complete_form_submission_and_results(api_client: TestClient) -> None:
     client = api_client
-    form_id, slug, ids = _create_published_form(client)
+    form_id, slug, ids = _create_published_form(client, one_response_per_browser=True)
 
     public_form = client.get(f"/api/v1/public/forms/{slug}")
     assert public_form.status_code == 200
@@ -205,7 +211,13 @@ def test_complete_form_submission_and_results(api_client: TestClient) -> None:
         "description",
         "questions",
         "flow",
+        "already_submitted",
+        "one_response_per_browser",
     }
+    assert public_form.json()["already_submitted"] is False
+    assert public_form.json()["one_response_per_browser"] is True
+    assert "httponly" in public_form.headers["set-cookie"].lower()
+    assert public_form.headers["cache-control"] == "no-store"
     assert [
         (step["source"], step["default_target"])
         for step in public_form.json()["flow"]["steps"]
@@ -234,6 +246,17 @@ def test_complete_form_submission_and_results(api_client: TestClient) -> None:
         json=answers,
     )
     assert first.status_code == 201, first.text
+    assert (
+        client.get(f"/api/v1/public/forms/{slug}").json()["already_submitted"] is True
+    )
+
+    second = client.post(
+        f"/api/v1/public/forms/{slug}/submissions",
+        headers={"Idempotency-Key": "request-key-00003"},
+        json=answers,
+    )
+    assert second.status_code == 409
+    assert second.json()["error"]["code"] == "already_submitted"
     replay = client.post(
         f"/api/v1/public/forms/{slug}/submissions",
         headers=headers,
@@ -279,6 +302,35 @@ def test_complete_form_submission_and_results(api_client: TestClient) -> None:
     assert detail.json()["respondent_name"] == "Алексей"
     assert len(detail.json()["answers"]) == 4
     assert detail.json()["answers"][0]["question_title"] == "What worked well?"
+
+
+def test_repeatable_form_is_default(api_client: TestClient) -> None:
+    form_id, slug, ids = _create_published_form(api_client)
+    public = api_client.get(f"/api/v1/public/forms/{slug}")
+    assert public.json()["one_response_per_browser"] is False
+    assert public.json()["already_submitted"] is False
+    assert "form_respondent" not in public.headers.get("set-cookie", "")
+    answers = {
+        "answers": [
+            {"question_id": ids["text"], "text_value": "First"},
+            {"question_id": ids["single"], "option_ids": [ids["single_yes"]]},
+            {"question_id": ids["multiple"], "option_ids": [ids["multi_a"]]},
+            {"question_id": ids["rating"], "rating_value": 4},
+        ]
+    }
+    for key in ("repeatable-key-0001", "repeatable-key-0002"):
+        response = api_client.post(
+            f"/api/v1/public/forms/{slug}/submissions",
+            headers={"Idempotency-Key": key},
+            json=answers,
+        )
+        assert response.status_code == 201, response.text
+        assert "form_respondent" not in response.headers.get("set-cookie", "")
+    assert (
+        api_client.get(f"/api/v1/public/forms/{slug}").json()["already_submitted"]
+        is False
+    )
+    assert api_client.get(f"/api/v1/forms/{form_id}/submissions").json()["total"] == 2
 
 
 def test_empty_summary_has_zeroes_and_full_rating_distribution(

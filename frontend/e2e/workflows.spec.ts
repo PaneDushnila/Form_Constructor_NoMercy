@@ -19,6 +19,9 @@ test('create, validate, publish and answer a form through the UI', async ({ page
   await question.getByPlaceholder('Напишите вопрос').fill('Ваш комментарий')
   await question.getByRole('checkbox', { name: 'Обязательный вопрос' }).check()
   await expect(question.getByRole('alert')).toHaveCount(0)
+  const oneResponseSetting = page.getByRole('checkbox', { name: 'Один ответ с браузера' })
+  await expect(oneResponseSetting).not.toBeChecked()
+  await oneResponseSetting.check()
   await page.getByRole('button', { name: 'Опубликовать ↗' }).click()
   await expect(page.getByText('Форма опубликована', { exact: true })).toBeVisible()
   const publicPath = await page.locator('.link-card code').innerText()
@@ -29,6 +32,9 @@ test('create, validate, publish and answer a form through the UI', async ({ page
   await expect(page.getByRole('alert')).toHaveCount(0)
   await page.getByRole('button', { name: 'Отправить ответы' }).click()
   await expect(page.getByRole('heading', { name: 'Спасибо за ответ' })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Вы уже ответили' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Отправить ответы' })).toHaveCount(0)
   const forms = await api.json<{ items: { id: string }[] }>(await page.request.get('/api/v1/forms?archived=false'))
   const submissions = await api.submissions(forms.items[0].id)
   expect(submissions.total).toBe(1)
@@ -55,6 +61,33 @@ test('validation stays under each answer type and clears independently', async (
   expect(saved.respondent_name).toBe('Тестовый респондент')
   expect(saved.answers).toHaveLength(4)
   expect(saved.answers.find(answer => answer.question_type === 'rating')?.rating_value).toBe(0)
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Отправить ответы' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Вы уже ответили' })).toHaveCount(0)
+})
+
+test('adding questions creates default edges from the previous question', async ({ page, api }) => {
+  await page.goto('/forms')
+  await page.getByRole('button', { name: '+ Новая форма' }).click()
+  await expect(page).toHaveURL(/\/forms\/[^/]+\/edit$/)
+  const formId = new URL(page.url()).pathname.split('/')[2]
+  await page.getByPlaceholder('Название формы').fill('Последовательный опрос')
+  await page.getByRole('button', { name: '+ Добавить вопрос' }).click()
+  await page.getByRole('article', { name: 'Вопрос 1' }).getByPlaceholder('Напишите вопрос').fill('Первый')
+  await page.getByRole('button', { name: '+ Добавить вопрос' }).click()
+  await page.getByRole('article', { name: 'Вопрос 2' }).getByPlaceholder('Напишите вопрос').fill('Второй')
+  await page.getByRole('button', { name: 'Граф', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Отсоединить связь default' })).toHaveCount(1)
+  await page.getByRole('button', { name: '+ Добавить вопрос' }).click()
+  await expect(page.getByRole('button', { name: 'Отсоединить связь default' })).toHaveCount(2)
+  await page.getByRole('article', { name: 'Вопрос 3' }).getByPlaceholder('Напишите вопрос').fill('Третий')
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(page.getByText('Сохранено', { exact: true })).toBeVisible()
+  const saved = await api.get(formId)
+  expect(saved.flow.steps).toEqual([
+    { source: saved.questions[0].id, default_target: saved.questions[1].id, rules: [] },
+    { source: saved.questions[1].id, default_target: saved.questions[2].id, rules: [] },
+  ])
 })
 
 test('protects edits on navigation and archives only after saving', async ({ page, api }) => {
@@ -212,6 +245,7 @@ test('graph editor saves branching and public form follows the selected path', a
   await page.mouse.down()
   await page.mouse.move(bounds!.x + bounds!.width / 2 + 70, bounds!.y + bounds!.height / 2 + 20, { steps: 6 })
   await page.mouse.up()
+  await page.getByRole('checkbox', { name: 'Один ответ с браузера' }).check()
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(page.getByText('Сохранено', { exact: true })).toBeVisible()
   await expect.poll(async () => (await api.get(form.id)).flow.steps.length).toBe(3)
@@ -238,6 +272,9 @@ test('graph editor saves branching and public form follows the selected path', a
   await expect(page.getByRole('heading', { name: 'Спасибо за ответ' })).toBeVisible()
 
   await page.goto(`/f/${published.slug}`)
+  await expect(page.getByRole('heading', { name: 'Вы уже ответили' })).toBeVisible()
+  await page.context().clearCookies({ name: 'form_respondent' })
+  await page.reload()
   await page.getByRole('radiogroup', { name: 'Нужна помощь?' }).getByRole('radio', { name: 'Нет' }).check()
   await expect(page.getByRole('region', { name: 'Опишите задачу' })).toHaveCount(0)
   await expect(page.getByRole('region', { name: 'Что понравилось?' })).toBeVisible()

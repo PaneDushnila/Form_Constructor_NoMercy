@@ -41,6 +41,7 @@ class Submission(Base):
         String(27), nullable=False, default=utc_now
     )
     respondent_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    respondent_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     form: Mapped[Form] = relationship(back_populates="submissions")
     form_version: Mapped[FormVersion | None] = relationship()
@@ -160,6 +161,12 @@ Index(
     Submission.form_version_id,
     Submission.submitted_at.desc(),
     Submission.id.desc(),
+)
+Index(
+    "uq_submissions_form_respondent",
+    Submission.form_id,
+    Submission.respondent_token_hash,
+    unique=True,
 )
 Index("ix_answers_question_id", Answer.question_id)
 Index("ix_answers_form_version_id", Answer.form_version_id)
