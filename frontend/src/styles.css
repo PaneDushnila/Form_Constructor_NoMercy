@@ -122,6 +122,10 @@
 .graph-edge-label>span{overflow:hidden;text-overflow:ellipsis}
 .graph-edge-disconnect{display:grid;flex:none;place-items:center;width:18px;height:18px;padding:0;border:1px solid #e1dff8;border-radius:50%;background:#fff;color:#8b83d8;font-size:14px;font-weight:800;line-height:1;cursor:pointer;pointer-events:auto!important;transition:background .15s,color .15s,border-color .15s}
 .graph-edge-disconnect:hover{border-color:#df6176;background:#fff1f3;color:#b43e55}
+.graph-validation{display:flex;align-items:flex-start;gap:14px;margin:0 0 18px;padding:17px 19px;border:1px solid #f0cbd3;border-left:4px solid #df6176;border-radius:14px;background:#fff7f8;box-shadow:0 8px 22px #b43e550d;scroll-margin-top:20px}
+.graph-validation-icon{display:grid;place-items:center;flex:none;width:29px;height:29px;border-radius:9px;background:#ffe4e9;color:#b43e55;font-size:17px;font-weight:800}
+.graph-validation-content{min-width:0}.graph-validation-content h3{margin:0 0 7px;color:#91364a;font-size:16px}.graph-validation-content p{margin:0 0 8px;color:#974558;font-size:13px;line-height:1.45}.graph-validation-content ul{display:flex;flex-wrap:wrap;gap:7px;margin:9px 0 11px;padding:0;list-style:none}.graph-validation-content li{max-width:100%;padding:6px 10px;border:1px solid #f0d7dc;border-radius:8px;background:#fff;color:#7e3547;font-size:12px;font-weight:700;overflow-wrap:anywhere}.graph-validation-content .graph-validation-hint{margin-bottom:0;color:#a26773;font-size:12px}
+@media(max-width:600px){.graph-validation{gap:10px;padding:14px}.graph-validation-content h3{font-size:15px}}
 .form-setting{display:flex;align-items:flex-start;gap:12px;margin-top:22px;padding:16px;border:1px solid #e7eaf0;border-radius:12px;background:#f8f9fc;cursor:pointer}
 .form-setting input{width:18px;height:18px;margin:2px 0 0;accent-color:#6156d9;flex:none}
 .form-setting span{display:grid;gap:3px}

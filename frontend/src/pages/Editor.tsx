@@ -7,7 +7,7 @@ import QuestionEditor from '../components/QuestionEditor'
 import { useChangesGuard, type GuardedAction } from '../components/UnsavedChangesContext'
 import UnsavedChangesDialog from '../components/UnsavedChangesDialog'
 import { copyText } from '../utils/clipboard'
-import { flowProblems, stepFor, updateStep } from '../utils/formFlow'
+import { flowProblems, hasBackwardTransition, reorderDefaultEdges, stepFor, unreachableQuestions, updateStep } from '../utils/formFlow'
 
 const MAX_QUESTIONS = 100
 const GraphEditor = lazy(() => import('../components/GraphEditor'))
@@ -102,6 +102,8 @@ export default function Editor() {
   const [error, setError] = useState('')
   const [reloadToken, setReloadToken] = useState(0)
   const [showValidation, setShowValidation] = useState(false)
+  const [graphValidationMode, setGraphValidationMode] = useState<'save' | 'publish' | null>(null)
+  const [graphActionError, setGraphActionError] = useState('')
   const [view, setView] = useState<'list' | 'graph'>('list')
   const [serverQuestionErrors, setServerQuestionErrors] = useState<
     Record<string, { question: Question; messages: string[] }>
@@ -111,6 +113,7 @@ export default function Editor() {
   const [guardError, setGuardError] = useState('')
   const [guardBusy, setGuardBusy] = useState(false)
   const bypassGuard = useRef(false)
+  const graphValidationRef = useRef<HTMLElement | null>(null)
   const { register, request } = useChangesGuard()
   const readOnly = !form || form.status === 'archived' || (form.status === 'published' && !form.editing_version_id)
   const isDirty = !loading && !readOnly && form.id === formId && savedContent !== null &&
@@ -128,11 +131,21 @@ export default function Editor() {
     setForm(updated)
     setQuestions(updated.questions)
     setSavedContent(editableContent(updated, updated.questions))
+    setGraphValidationMode(null)
+    setGraphActionError('')
   }
 
   useEffect(() => {
     if (isDirty) setMessage(current => current === 'Сохранено' ? '' : current)
   }, [isDirty])
+
+  useEffect(() => {
+    if (view !== 'graph' || (!graphValidationMode && !graphActionError)) return
+    const frame = requestAnimationFrame(() => {
+      graphValidationRef.current?.scrollIntoView({ block: 'start' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [view, graphValidationMode, graphActionError])
 
   useEffect(() => {
     if (!isDirty && !busy) return
@@ -212,6 +225,8 @@ export default function Editor() {
     setError('')
     setMessage('')
     setShowValidation(false)
+    setGraphValidationMode(null)
+    setGraphActionError('')
     setView('list')
     setServerQuestionErrors({})
     api
@@ -260,10 +275,12 @@ export default function Editor() {
     const graphErrors = flowProblems(form.flow, questions)
     if (graphErrors.length) {
       setView('graph')
-      setMessage(graphErrors.join('. '))
+      setGraphValidationMode('save')
+      setMessage('')
       setGuardError(graphErrors.join('. '))
       return false
     }
+    setGraphValidationMode(null)
     setSaving(true)
     setMessage('')
     setError('')
@@ -304,9 +321,10 @@ export default function Editor() {
     const graphErrors = flowProblems(form.flow, questions, true)
     if (graphErrors.length) {
       setView('graph')
-      setMessage(graphErrors.join('. '))
+      setGraphValidationMode('publish')
       return
     }
+    setGraphValidationMode(null)
 
     setSaving(true)
     setMessage('')
@@ -457,6 +475,12 @@ export default function Editor() {
   const publicPath = form.status === 'published' ? safePublicPath(form.public_path) : null
   const titleError = canEdit && showValidation && !form.title.trim()
   const emptyQuestionsError = canEdit && showValidation && !questions.length
+  const graphIssues = graphValidationMode
+    ? flowProblems(form.flow, questions, graphValidationMode === 'publish')
+    : []
+  const unreachable = graphIssues.includes('Некоторые вопросы недостижимы в графе')
+    ? unreachableQuestions(questions, form.flow)
+    : []
 
   function errorsForQuestion(question: Question): string[] {
     if (readOnly) return []
@@ -487,6 +511,7 @@ export default function Editor() {
   }
 
   function removeQuestion(questionId: string) {
+    setGraphActionError('')
     setQuestions(current => current.filter(question => question.id !== questionId))
     setForm(current => {
       if (!current) return current
@@ -509,10 +534,12 @@ export default function Editor() {
   }
 
   function updateFlow(flow: FormFlow) {
+    setGraphActionError('')
     setForm(current => current ? { ...current, flow } : current)
   }
 
   function addQuestion(): string {
+    setGraphActionError('')
     const question = makeQuestion()
     const previous = questions[questions.length - 1]
     setQuestions(current => [...current, question])
@@ -531,13 +558,21 @@ export default function Editor() {
   }
 
   function moveQuestion(index: number, direction: -1 | 1) {
-    setQuestions(current => {
-      const target = index + direction
-      if (target < 0 || target >= current.length) return current
-      const next = [...current]
-      ;[next[index], next[target]] = [next[target], next[index]]
-      return next
-    })
+    if (!form) return
+    const target = index + direction
+    if (target < 0 || target >= questions.length) return
+    const next = [...questions]
+    ;[next[index], next[target]] = [next[target], next[index]]
+    const nextFlow = reorderDefaultEdges(form.flow, questions, index, direction)
+    if (!hasBackwardTransition(form.flow, questions) && hasBackwardTransition(nextFlow, next)) {
+      setView('graph')
+      setGraphActionError('Сначала измените переходы графа: перестановка сделает связь обратной.')
+      setMessage('')
+      return
+    }
+    setGraphActionError('')
+    setQuestions(next)
+    setForm(current => current ? { ...current, flow: nextFlow } : current)
   }
 
   async function copyPublicLink() {
@@ -658,6 +693,31 @@ export default function Editor() {
           )}
           {emptyQuestionsError && (
             <p className="editor-validation" role="alert">Добавьте хотя бы один вопрос</p>
+          )}
+          {view === 'graph' && (graphIssues.length > 0 || graphActionError) && (
+            <section ref={graphValidationRef} className="graph-validation" role="alert" aria-labelledby="graph-validation-title">
+              <span className="graph-validation-icon" aria-hidden="true">!</span>
+              <div className="graph-validation-content">
+                <h3 id="graph-validation-title">
+                  {unreachable.length ? 'Не все вопросы доступны' : 'Проверьте переходы графа'}
+                </h3>
+                {graphActionError && <p>{graphActionError}</p>}
+                {graphIssues.filter(issue => issue !== 'Некоторые вопросы недостижимы в графе').map((issue, index) => (
+                  <p key={`${issue}-${index}`}>{issue}</p>
+                ))}
+                {unreachable.length > 0 && (
+                  <>
+                    <p>Эти вопросы недоступны респонденту:</p>
+                    <ul>
+                      {unreachable.map(question => (
+                        <li key={question.id}>№{questions.indexOf(question) + 1} · {question.title || 'Без названия'}</li>
+                      ))}
+                    </ul>
+                    <p className="graph-validation-hint">Проведите к ним переход от вопроса, который уже входит в маршрут.</p>
+                  </>
+                )}
+              </div>
+            </section>
           )}
           {view === 'list' ? questions.map((question, index) => (
             <QuestionEditor

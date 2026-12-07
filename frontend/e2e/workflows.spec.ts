@@ -88,6 +88,98 @@ test('adding questions creates default edges from the previous question', async 
     { source: saved.questions[0].id, default_target: saved.questions[1].id, rules: [] },
     { source: saved.questions[1].id, default_target: saved.questions[2].id, rules: [] },
   ])
+  await page.getByRole('button', { name: 'Список', exact: true }).click()
+  await page.getByRole('article', { name: 'Вопрос 3' }).getByRole('button', { name: 'Переместить вопрос вверх' }).click()
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(page.getByText('Сохранено', { exact: true })).toBeVisible()
+  const reordered = await api.get(formId)
+  expect(reordered.questions.map(question => question.title)).toEqual(['Первый', 'Третий', 'Второй'])
+  expect(reordered.flow.steps).toEqual([
+    { source: reordered.questions[0].id, default_target: reordered.questions[1].id, rules: [] },
+    { source: reordered.questions[1].id, default_target: reordered.questions[2].id, rules: [] },
+  ])
+  await page.getByRole('article', { name: 'Вопрос 2' }).getByRole('button', { name: 'Переместить вопрос вниз' }).click()
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(page.getByText('Сохранено', { exact: true })).toBeVisible()
+  await expect.poll(async () => (await api.get(formId)).questions.map(question => question.title)).toEqual(['Первый', 'Второй', 'Третий'])
+  const restored = await api.get(formId)
+  expect(restored.questions.map(question => question.title)).toEqual(['Первый', 'Второй', 'Третий'])
+  expect(restored.flow.steps).toEqual([
+    { source: restored.questions[0].id, default_target: restored.questions[1].id, rules: [] },
+    { source: restored.questions[1].id, default_target: restored.questions[2].id, rules: [] },
+  ])
+})
+
+test('moving branched questions does not create a backward transition', async ({ page, api }) => {
+  const choiceId = randomUUID()
+  const yesOption = randomUUID()
+  const noOption = randomUUID()
+  const middleId = randomUUID()
+  const lastId = randomUUID()
+  const form = await api.createDraft('Ветвление и порядок', [
+    { id: choiceId, type: 'single_choice', title: 'Выбор', required: true, options: [{ id: yesOption, label: 'Да' }, { id: noOption, label: 'Нет' }], rating_min: null, rating_max: null },
+    { id: middleId, type: 'text', title: 'Средний', required: false, options: [], rating_min: null, rating_max: null },
+    { id: lastId, type: 'text', title: 'Последний', required: false, options: [], rating_min: null, rating_max: null },
+  ], {
+    steps: [
+      { source: choiceId, default_target: null, rules: [
+        { id: randomUUID(), kind: 'option', option_id: yesOption, target: middleId },
+        { id: randomUUID(), kind: 'option', option_id: noOption, target: lastId },
+      ] },
+      { source: middleId, default_target: lastId, rules: [] },
+    ],
+    layout: {},
+  })
+  await page.goto(`/forms/${form.id}/edit`)
+  await page.getByRole('article', { name: 'Вопрос 3' }).getByRole('button', { name: 'Переместить вопрос вверх' }).click()
+  await expect(page.getByRole('alert', { name: 'Проверьте переходы графа' })).toContainText('Сначала измените переходы графа: перестановка сделает связь обратной.')
+  await expect(page.locator('.editor-toolbar')).not.toContainText('перестановка сделает связь обратной')
+  await page.getByRole('button', { name: 'Список', exact: true }).click()
+  await expect(page.getByRole('article', { name: 'Вопрос 2' }).getByPlaceholder('Напишите вопрос')).toHaveValue('Средний')
+  await expect(page.getByRole('article', { name: 'Вопрос 3' }).getByPlaceholder('Напишите вопрос')).toHaveValue('Последний')
+})
+
+test('unreachable questions are explained above the graph and clear after connecting them', async ({ page, api }) => {
+  const firstId = randomUUID()
+  const secondId = randomUUID()
+  const thirdId = randomUUID()
+  const form = await api.createDraft('Проверка достижимости', [
+    { id: firstId, type: 'text', title: 'Первый', required: true, options: [], rating_min: null, rating_max: null },
+    { id: secondId, type: 'text', title: 'Второй', required: true, options: [], rating_min: null, rating_max: null },
+    { id: thirdId, type: 'text', title: 'Третий', required: true, options: [], rating_min: null, rating_max: null },
+  ], { steps: [{ source: firstId, default_target: secondId, rules: [] }], layout: {} })
+  await page.goto(`/forms/${form.id}/edit`)
+  await page.getByRole('button', { name: 'Опубликовать ↗' }).click()
+  const alert = page.getByRole('alert', { name: 'Не все вопросы доступны' })
+  await expect(alert).toBeVisible()
+  await expect(alert).toContainText('№3 · Третий')
+  await expect(page.locator('.editor-toolbar')).not.toContainText('Некоторые вопросы недостижимы')
+  const alertBounds = await alert.boundingBox()
+  const canvasBounds = await page.locator('.graph-canvas').boundingBox()
+  expect(alertBounds).not.toBeNull()
+  expect(canvasBounds).not.toBeNull()
+  expect(alertBounds!.y + alertBounds!.height).toBeLessThan(canvasBounds!.y)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const narrowBounds = await alert.boundingBox()
+  expect(narrowBounds).not.toBeNull()
+  expect(narrowBounds!.x).toBeGreaterThanOrEqual(0)
+  expect(narrowBounds!.x + narrowBounds!.width).toBeLessThanOrEqual(390)
+  await page.setViewportSize({ width: 1280, height: 720 })
+
+  await page.locator('.graph-canvas').scrollIntoViewIfNeeded()
+  const source = page.locator(`.react-flow__node[data-id="${secondId}"] .graph-default-output .react-flow__handle`)
+  const target = page.locator(`.react-flow__node[data-id="${thirdId}"] .graph-input-handle`)
+  const sourceBounds = await source.boundingBox()
+  const targetBounds = await target.boundingBox()
+  expect(sourceBounds).not.toBeNull()
+  expect(targetBounds).not.toBeNull()
+  await page.mouse.move(sourceBounds!.x + sourceBounds!.width / 2, sourceBounds!.y + sourceBounds!.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(targetBounds!.x + targetBounds!.width / 2, targetBounds!.y + targetBounds!.height / 2, { steps: 12 })
+  await page.mouse.up()
+  await expect(alert).toHaveCount(0)
+  await page.getByRole('button', { name: 'Опубликовать ↗' }).click()
+  await expect(page.getByText('Форма опубликована', { exact: true })).toBeVisible()
 })
 
 test('protects edits on navigation and archives only after saving', async ({ page, api }) => {

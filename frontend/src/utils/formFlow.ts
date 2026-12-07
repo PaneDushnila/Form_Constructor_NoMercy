@@ -16,6 +16,54 @@ export function updateStep(flow: FormFlow, step: FlowStep): FormFlow {
   }
 }
 
+export function reorderDefaultEdges(
+  flow: FormFlow,
+  questions: Question[],
+  index: number,
+  direction: -1 | 1,
+): FormFlow {
+  const otherIndex = index + direction
+  if (otherIndex < 0 || otherIndex >= questions.length) return flow
+  const knownIds = new Set(questions.map(question => question.id))
+  const isSequential = flow.steps.every(step => knownIds.has(step.source) && !step.rules.length) &&
+    questions.every((question, questionIndex) => {
+      const step = flow.steps.find(item => item.source === question.id)
+      if (questionIndex === questions.length - 1) {
+        return !step || step.default_target == null || step.default_target === 'end'
+      }
+      return step?.default_target === questions[questionIndex + 1].id
+    })
+  // Conditional or manually disconnected paths have their own meaning. Only
+  // the fully sequential graph can safely follow a new question order.
+  if (!isSequential) return flow
+
+  const terminalEndsExplicitly = stepFor(flow, questions[questions.length - 1].id).default_target === 'end'
+  const reordered = [...questions]
+  ;[reordered[index], reordered[otherIndex]] = [reordered[otherIndex], reordered[index]]
+  return {
+    ...flow,
+    steps: [
+      ...reordered.slice(0, -1).map((question, questionIndex): FlowStep => ({
+        source: question.id,
+        default_target: reordered[questionIndex + 1].id,
+        rules: [],
+      })),
+      ...(terminalEndsExplicitly ? [{ source: reordered[reordered.length - 1].id, default_target: 'end', rules: [] }] : []),
+    ],
+  }
+}
+
+export function hasBackwardTransition(flow: FormFlow, questions: Question[]): boolean {
+  const positions = new Map(questions.map((question, index) => [question.id, index]))
+  return flow.steps.some(step => {
+    const sourceIndex = positions.get(step.source)
+    if (sourceIndex === undefined) return false
+    return [step.default_target, ...step.rules.map(rule => rule.target)].some(target =>
+      target != null && target !== 'end' && (positions.get(target) ?? -1) <= sourceIndex,
+    )
+  })
+}
+
 export function nextQuestionId(
   questions: Question[], flow: FormFlow, sourceId: string, value: AnswerValue | undefined,
 ): string | null {
@@ -56,6 +104,21 @@ export function visibleQuestions(
   return visible
 }
 
+export function unreachableQuestions(questions: Question[], flow: FormFlow): Question[] {
+  if (!questions.length) return []
+  const reachable = new Set<string>()
+  const stack = [questions[0].id]
+  while (stack.length) {
+    const id = stack.pop()!
+    if (reachable.has(id)) continue
+    reachable.add(id)
+    const step = stepFor(flow, id)
+    if (step.default_target && step.default_target !== 'end') stack.push(step.default_target)
+    for (const rule of step.rules) if (rule.target !== 'end') stack.push(rule.target)
+  }
+  return questions.filter(question => !reachable.has(question.id))
+}
+
 export function flowProblems(flow: FormFlow, questions: Question[], requireReachable = false): string[] {
   const positions = new Map(questions.map((question, index) => [question.id, index]))
   const problems: string[] = []
@@ -94,17 +157,6 @@ export function flowProblems(flow: FormFlow, questions: Question[], requireReach
     problems.push('Положение неизвестного вопроса в графе')
   }
   if (!requireReachable || problems.length || !questions.length) return problems
-  const reachable = new Set<string>()
-  const stack = [questions[0].id]
-  while (stack.length) {
-    const id = stack.pop()!
-    if (reachable.has(id)) continue
-    reachable.add(id)
-    const step = stepFor(flow, id)
-    const defaultTarget = step.default_target
-    if (defaultTarget && defaultTarget !== 'end') stack.push(defaultTarget)
-    for (const rule of step.rules) if (rule.target !== 'end') stack.push(rule.target)
-  }
-  if (reachable.size !== questions.length) problems.push('Некоторые вопросы недостижимы в графе')
+  if (unreachableQuestions(questions, flow).length) problems.push('Некоторые вопросы недостижимы в графе')
   return problems
 }
